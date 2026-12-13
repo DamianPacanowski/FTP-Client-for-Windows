@@ -1,187 +1,329 @@
 # FTP Client for Windows
 
-**Current version: 1.0.2**
+![Version](https://img.shields.io/badge/version-1.0.45-blue)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-blue)
+![Language](https://img.shields.io/badge/language-C%2B%2B17-orange)
+![Protocols](https://img.shields.io/badge/protocols-FTP%20%7C%20FTPS%20%7C%20SFTP-green)
 
-A lightweight, open-source, native Windows desktop FTP and FTPS client written in C++ using the Win32 API.
+A lightweight, native Windows desktop file transfer client written in C++ using the Win32 API.
 
-Designed to provide a simple and efficient file management experience without additional GUI frameworks or third-party DLLs. FTP operations are performed using the Windows `curl.exe` utility.
+Designed with a focus on performance, modular architecture, minimal dependencies, precise diagnostics and efficient file management.
+
+**Current version: 1.0.45**
+
+## Supported Protocols
+
+| Protocol | Default port | Security |
+|---|---:|---|
+| FTP | 21 | Unencrypted |
+| Explicit FTPS | 21 | SSL/TLS |
+| Implicit FTPS | 990 | SSL/TLS |
+| SFTP | 22 | SSH |
+
+SFTP support was introduced in version 1.0.45.
 
 ## Features
 
 ### Connection Management
 
-- Standard FTP support.
-- Explicit and Implicit FTPS (SSL/TLS) support.
+- FTP, FTPS and SFTP connections.
 - Multiple connection profiles.
-- Automatic memory of the last local working directory for each connection profile.
-- Automatic restoration of the remembered local directory upon connection.
+- Automatic restoration of the last local working directory for each profile.
+- Passive FTP data connections with EPSV/PASV fallback.
+- Automatic detection of SFTP-capable curl installations.
+- SSH password and private key authentication.
+- SHA-256 SSH host key verification.
 
 ### File Management
 
-- Dual-pane file manager for local and remote directories.
-- Dynamically resizable application window and file panels.
-- File uploads and downloads.
-- Local file opening using default Windows applications.
+- Dual-pane local and remote file manager.
+- Dynamically resizable application window and panels.
+- Multiple file and directory selection.
+- Recursive file and directory uploads.
+- Recursive file and directory downloads.
+- Local and remote file and directory deletion.
 - Local file and directory creation.
 - Remote directory creation.
-- Local and remote file deletion.
+- File overwrite confirmation.
+- Local file opening using default Windows applications.
+- Remote CHMOD permission management.
+- FTP permission metadata preservation using NTFS alternate data streams.
 - Context menus and keyboard shortcuts.
-- Automatic directory refresh after file operations.
-- Operation and error log.
+- Progress monitoring and operation cancellation.
 
-### Dynamic Multilingual System
+### Performance
 
-- Automatic detection of the Windows display language.
-- English fallback for unsupported languages.
-- Manual language selection.
-- Persistent user language preferences.
-- External, editable UTF-8 language files.
-- Automatic embedding of all available language files during compilation.
-- Automatic restoration of missing language files.
-- Version-based language file updates.
-- Support for regional language identifiers.
-- New translations can be added without modifying the C++ source code.
+- Single initial remote listing phase for Upload, Download and Delete.
+- In-memory directory snapshots.
+- In-memory updates following acknowledged server modifications.
+- Grouped transfer operations.
+- Grouped directory listing requests.
+- Reduced redundant network communication.
+- Separation of directory listing, comparison, transfer and finalization stages.
 
-### Standalone Installer
+## Performance Benchmark
 
-- Single executable installer.
-- Installation without administrator privileges.
-- Automatic application directory creation.
-- Automatic desktop shortcut creation.
-- Application version detection and comparison.
-- Upgrade and reinstallation support.
-- Downgrade support with confirmation and warning.
-- Preservation of existing connection profiles and settings.
-- Independent dynamic multilingual system.
+Comparison between versions 1.0.38 and 1.0.44 using the same test scenario containing 35 files, 14 directories and 407,129 bytes.
+
+| Operation | v1.0.38 | v1.0.44 | Time reduction |
+|---|---:|---:|---:|
+| Upload | 151.041650 s | 57.968424 s | 61.62% |
+| Download | 22.888434 s | 21.672334 s | 5.31% |
+| Delete | 45.936307 s | 27.569665 s | 39.98% |
+| **Total** | **219.866391 s** | **107.210423 s** | **51.24%** |
+
+The optimization reduced the combined operation time by more than half.
+
+Version 1.0.45 retains the optimized operation execution trees introduced in version 1.0.44.
+
+These results represent a specific benchmark scenario. Actual performance depends on network latency, server configuration, file sizes and directory structure.
+
+## Diagnostics and Measurements
+
+- Centralized diagnostic logging.
+- Function execution tracing.
+- Execution tree reconstruction using unique function and parent identifiers.
+- ENTER, EXIT and DATA diagnostic records.
+- Microsecond-resolution timing.
+- Transfer speed measurements in Mb/s.
+- Deletion speed measurements in B/s.
+- Separate listing, transfer and server mutation measurements.
+- Confirmed transfer progress and interval statistics.
+- Detailed curl timing diagnostics where supported.
+- Full diagnostic log export to UTF-8 text files.
+
+## Software Architecture
+
+The project uses a modular architecture with clearly separated responsibilities.
+
+| Module | Responsibility |
+|---|---|
+| AppState | Application and session state |
+| OperationModule | Operation coordination and execution trees |
+| Connection | Server connection management |
+| CurlModule | Protocol communication and process execution |
+| Listing | Directory listing and snapshot management |
+| Security | Authentication and permission management |
+| UploadModule | Upload mechanisms |
+| DownloadModule | Download mechanisms |
+| DeleteModule | Deletion mechanisms |
+| CompareModule | File and directory comparisons |
+| CommitModule | Local file finalization |
+| Measurement | Operation and transfer measurements |
+| RateModel | Performance calculations |
+| Settings | Configuration, profiles and languages |
+| Interface | Native Windows user interface |
+| Display | Data presentation |
+
+The same operation execution trees are shared across supported protocols.
+
+## Multilingual System
+
+The client includes a dynamic multilingual resource system.
+
 - Automatic Windows display language detection.
+- English fallback.
+- Manual language selection.
+- Persistent language preferences.
+- External editable UTF-8 language files.
+- Embedded language resources.
+- Automatic restoration of missing language files.
+- Version-based language updates.
+- Regional language identifiers.
+- Translation support without C++ source modifications.
 
-### Version Management
-
-- Shared version configuration for the client and installer.
-- Embedded Windows executable version information.
-- Independent language file versioning.
-- Automatic synchronization of embedded and external language resources.
-
-## Download and Installation
-
-1. Open the **Releases** section of this repository.
-2. Download the latest `FTP_Setup.exe`.
-3. Run the installer and confirm the installation.
-4. Launch FTP Client using the desktop shortcut.
-
-The application automatically creates and manages its language files and configuration files.
-
-Existing installations can be updated by running a newer installer.
-
-## System Requirements
-
-- Windows 10 or Windows 11 with `curl.exe` available.
-- No additional GUI frameworks required.
-- No separately distributed third-party DLLs required.
-- No administrator privileges required for the default installation.
-
-## Building from Source
-
-### FTP Client
-
-1. Clone or download this repository.
-2. Open `FTP.cbp` in Code::Blocks.
-3. Select the **Release** build target.
-4. Select **Build → Rebuild**.
-
-The compiled application will be available at:
-
-`bin/Release/FTP.exe`
-
-### Installer
-
-1. Build the FTP Client first.
-2. Open `Installer/FTP_Setup.cbp` in Code::Blocks.
-3. Select the **Release** build target.
-4. Select **Build → Rebuild**.
-
-The installer automatically embeds the compiled FTP Client, available installer translations and shared version information.
-
-The compiled installer will be available at:
-
-`Installer/bin/Release/FTP_Setup.exe`
-
-## Available Languages
+### Available Languages
 
 | Language | Client | Installer |
 |---|---|---|
 | English | Yes | Yes |
 | Polish | Yes | Yes |
 
-## Community Translations
+## Download and Installation
 
-The project supports dynamic multilingual resources.
+Download the latest available installer from the [Releases](https://github.com/DamianPacanowski/FTP-Client-for-Windows/releases) section.
 
-Anyone can contribute a new translation without modifying the C++ source code.
+1. Download `FTP_Setup.exe`.
+2. Run the installer.
+3. Confirm the installation.
+4. Launch FTP Client using the desktop shortcut.
 
-Client translations are located in:
+The standalone installer supports:
 
-`languages/`
+- Installation without administrator privileges.
+- Automatic application directory creation.
+- Desktop shortcut creation.
+- Application version detection.
+- Upgrades and reinstallations.
+- Downgrades with confirmation and warning.
+- Preservation of existing connection profiles and settings.
+- Independent multilingual resources.
 
-Installer translations are located in:
+## System Requirements
 
-`Installer/languages/`
+- Windows 10 or Windows 11.
+- A compatible `curl.exe` installation.
+- No additional GUI frameworks.
+- No separately distributed GUI runtime required.
+- NTFS for local CHMOD metadata storage.
 
-To create a new translation, copy an existing `.lang` file, translate its values, preserve all required keys and use the appropriate language identifier as the filename.
+FTP and FTPS use the Windows curl utility.
 
-All available language files are automatically embedded during a project rebuild.
+SFTP requires curl 7.80 or newer with a compatible SSH backend and SHA-256 host key verification support.
+
+An additional curl build may be required for SFTP connections.
+
+Official curl builds for Windows are available at [curl.se/windows](https://curl.se/windows/).
+
+## Connecting to an SFTP Server
+
+1. Select **SFTP (SSH)** as the connection protocol.
+2. Enter the server hostname, port and username.
+3. Enter the account password or private key passphrase.
+4. Click Connect.
+5. Select a trusted SFTP-capable curl executable if requested.
+6. Enter the trusted SHA-256 server host key fingerprint.
+7. Select password or private key authentication.
+
+Obtain the server fingerprint independently from your server administrator.
+
+The SFTP session starts at the server-visible root directory. Access depends on the server configuration and account permissions.
+
+SFTP is a file transfer protocol over SSH, not an interactive SSH terminal.
+
+## Building from Source
+
+### Requirements
+
+- Code::Blocks.
+- MinGW / GNU GCC toolchain.
+- C++17 support for the client.
+- Windows resource compiler.
+
+### Building the Client
+
+1. Clone or download this repository.
+2. Open `FTP.cbp` in Code::Blocks.
+3. Select the Release build target.
+4. Select Build → Rebuild.
+
+Output:
+
+`bin/Release/FTP.exe`
+
+When adding or modifying embedded translations, run `generate_languages.cmd` before rebuilding the client.
+
+### Building the Installer
+
+1. Build the client using the Release target.
+2. Open `Installer/FTP_Setup.cbp`.
+3. Select the Release build target.
+4. Select Build → Rebuild.
+
+Output:
+
+`Installer/bin/Release/FTP_Setup.exe`
+
+The installer embeds the compiled client, language resources and shared application version information.
+
+### Version Management
+
+The client and installer share version information defined in `ftp_version.h`.
+
+Language resources have independent version and compatibility information.
 
 ## Security
 
-FTPS supports encrypted communication and server certificate verification.
+- FTP transmits credentials and data without encryption.
+- FTPS supports encrypted communication and TLS certificate verification.
+- SFTP uses encrypted SSH communication and SHA-256 host key verification.
+- SFTP passwords, private key passphrases, key paths and host fingerprints are not persisted in connection profiles.
+- Stored FTP/FTPS passwords use reversible obfuscation, not secure credential encryption.
+- Authentication arguments passed to curl may be visible to local processes with sufficient permissions.
 
-Connection profiles currently use basic password obfuscation rather than secure credential encryption. Standard FTP does not encrypt transmitted credentials or data.
+Never publish connection profiles, passwords, private keys or sensitive diagnostic logs.
 
-## Development
+## Testing
 
-This is an actively developed open-source project.
+The `tests/` directory contains portable automated tests covering:
 
-Contributions are welcome, including:
+- Transfer calculations and measurements.
+- Download and upload pipelines.
+- Directory snapshot management.
+- Deletion coordination.
+- Application lifecycle.
+- Language initialization.
+- Diagnostic logging.
+- FTP, FTPS and SFTP protocol integration.
 
-- New features.
-- Bug fixes.
-- Performance improvements.
-- Security improvements.
-- Interface improvements.
-- New translations.
+Version 1.0.45 development verification included 15,744 portable test checks and local protocol integration tests.
 
-Please use the GitHub Issues and Pull Requests sections to contribute.
+**SFTP testing status:** local protocol tests passed. Native Windows integration and production server compatibility testing remain pending.
+
+## Community Translations
+
+New translations can be contributed using the existing UTF-8 language files.
+
+Client translations:
+
+`languages/`
+
+Installer translations:
+
+`Installer/languages/`
+
+Copy an existing language file, translate its values, preserve all required keys and placeholders, and use the appropriate language identifier as the filename.
+
+## Development & AI Collaboration
+
+This project is developed by **Damian Pacanowski** in collaboration with **ChatGPT (OpenAI)**.
+
+The development process combines human-directed architectural decisions with AI-assisted programming, code analysis, debugging, testing and performance optimization.
+
+Development methodology:
+
+**Analysis → Direction → Implementation → Measurement → Verification**
+
+## Contributions
+
+Feedback, bug reports, performance improvements and translations are welcome.
+
+Please use the GitHub Issues and Pull Requests sections.
 
 ## Release History
 
-### Version 1.0.2
-- Dynamic multilingual system for both the client and installer.
-- Automatic Windows display language detection.
-- Automatic embedding of available translations.
-- Application upgrade, reinstallation and downgrade support.
-- Successful upgrade from version 1.0.1 to 1.0.2 verified.
+### Version 1.0.45
 
-### Version 1.0.1
-- Automatic local working directory memory for individual connection profiles.
-- Backward compatibility with existing connection profiles.
+- Added SFTP support.
+- Added SSH authentication and host key verification.
+- Extended protocol communication and diagnostics.
+- Retained the optimized operation execution trees.
 
-### Version 1.0.0
-- Initial stable application version.
-- FTP and FTPS support.
-- Dynamic graphical interface.
+### Version 1.0.44
+
+- Eliminated repeated remote directory listings during recursive deletion.
+- Updated the remote file panel directly from the operation snapshot.
+
+### Version 1.0.43
+
+- Eliminated repeated remote directory listings during uploads.
+- Introduced in-memory updates of remote directory contents.
+
+### Versions 1.0.3–1.0.42
+
+- Modular architecture development.
+- Recursive file operations.
+- Transfer optimization.
+- CHMOD metadata handling.
+- Detailed execution tracing.
+- Diagnostic log export.
+- High-resolution performance measurements.
+
+### Versions 1.0.0–1.0.2
+
+- Initial native Windows FTP and FTPS client.
 - Connection profiles.
-- Multilingual resources.
-- Application and language file version management.
-- Standalone installer.
+- Dynamic multilingual system.
+- Standalone installer and application updates.
 
-1. Enter your **Host**, **Port**, **Protocol** (`FTP` or `FTPS`), **Login**, and **Password** (or select a saved profile).
-2. *(Optional)* Click **Zapisz profil** to store the credentials locally in `profiles.ini`.
-3. Click **Polacz** to connect to the server.
-4. Double-click folders to navigate, select files to transfer using **Wyslij >>** or **<< Pobierz**, or right-click inside either pane for
-5. additional file operations.
-
-### Development & AI Collaboration
-
-This project is developed by Damian Pacanowski in collaboration with ChatGPT (OpenAI).
-
-Human-directed development combined with AI-assisted programming, architectural design, code analysis, debugging, testing, and performance optimization.
+For available public releases, see the [GitHub Releases](https://github.com/DamianPacanowski/FTP-Client-for-Windows/releases) page.
