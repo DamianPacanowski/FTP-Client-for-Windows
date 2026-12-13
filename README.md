@@ -1,4 +1,4 @@
-# FTP / FTPS Client for Windows
+# FTP Client for Windows
 
 **Current version: 1.0.2**
 
