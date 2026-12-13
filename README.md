@@ -177,5 +177,11 @@ Please use the GitHub Issues and Pull Requests sections to contribute.
 1. Enter your **Host**, **Port**, **Protocol** (`FTP` or `FTPS`), **Login**, and **Password** (or select a saved profile).
 2. *(Optional)* Click **Zapisz profil** to store the credentials locally in `profiles.ini`.
 3. Click **Polacz** to connect to the server.
-4. Double-click folders to navigate, select files to transfer using **Wyslij >>** or **<< Pobierz**, or right-click inside either pane for additional file operations.
+4. Double-click folders to navigate, select files to transfer using **Wyslij >>** or **<< Pobierz**, or right-click inside either pane for
+5. additional file operations.
 
+### Development & AI Collaboration
+
+This project is developed by Damian Pacanowski in collaboration with ChatGPT (OpenAI).
+
+Human-directed development combined with AI-assisted programming, architectural design, code analysis, debugging, testing, and performance optimization.
