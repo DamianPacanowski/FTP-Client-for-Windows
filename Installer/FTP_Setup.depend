@@ -1,0 +1,24 @@
+# depslib dependency file v1.0
+1796328892 source:c:\users\user\documents\ftp\ftp\installer\setup.cpp
+	<windows.h>
+	<shlobj.h>
+	<shobjidl.h>
+	<objbase.h>
+	<winver.h>
+	<tlhelp32.h>
+	<vector>
+	<string>
+	<map>
+	<sstream>
+	<cwchar>
+	"../ftp_version.h"
+
+1797135446 c:\users\user\documents\ftp\ftp\ftp_version.h
+
+1796328892 source:c:\users\user\documents\ftp\ftp\installer\setup.rc
+	<windows.h>
+	"../ftp_version.h"
+	"languages.generated.rc"
+
+1797136582 c:\users\user\documents\ftp\ftp\installer\languages.generated.rc
+

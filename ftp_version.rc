@@ -17,7 +17,7 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "FTP / FTPS Client\0"
+            VALUE "FileDescription", "FTP / FTPS / SFTP Client\0"
             VALUE "FileVersion", FTP_FILE_VERSION_STRING
             VALUE "InternalName", "FTP\0"
             VALUE "OriginalFilename", "FTP.exe\0"

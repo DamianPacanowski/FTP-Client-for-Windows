@@ -30,6 +30,7 @@
 		</Build>
 		<Compiler>
 			<Add option="-Wall" />
+			<Add option="-std=gnu++17" />
 		</Compiler>
 		<Linker>
 			<Add option="-static-libstdc++" />
@@ -39,9 +40,44 @@
 			<Add library="user32" />
 			<Add library="kernel32" />
 			<Add library="comctl32" />
+			<Add library="comdlg32" />
 			<Add library="wininet" />
 		</Linker>
 		<Unit filename="main.cpp" />
+		<Unit filename="core/AppState.h" />
+		<Unit filename="core/AppState.cpp" />
+		<Unit filename="core/CompareModule.cpp" />
+		<Unit filename="core/CompareModule.h" />
+		<Unit filename="core/CommitModule.cpp" />
+		<Unit filename="core/CommitModule.h" />
+		<Unit filename="core/Connection.cpp" />
+		<Unit filename="core/Connection.h" />
+		<Unit filename="core/CurlModule.cpp" />
+		<Unit filename="core/CurlModule.h" />
+		<Unit filename="core/Listing.cpp" />
+		<Unit filename="core/Listing.h" />
+		<Unit filename="core/Measurement.cpp" />
+		<Unit filename="core/Measurement.h" />
+		<Unit filename="core/Modules.h" />
+		<Unit filename="core/RateModel.cpp" />
+		<Unit filename="core/RateModel.h" />
+		<Unit filename="core/Security.cpp" />
+		<Unit filename="core/Security.h" />
+		<Unit filename="core/SftpProtocol.h" />
+		<Unit filename="core/Settings.cpp" />
+		<Unit filename="core/Settings.h" />
+		<Unit filename="operations/DeleteModule.cpp" />
+		<Unit filename="operations/DeleteModule.h" />
+		<Unit filename="operations/DownloadModule.cpp" />
+		<Unit filename="operations/DownloadModule.h" />
+		<Unit filename="core/OperationModule.cpp" />
+		<Unit filename="core/OperationModule.h" />
+		<Unit filename="operations/UploadModule.cpp" />
+		<Unit filename="operations/UploadModule.h" />
+		<Unit filename="ui/Display.cpp" />
+		<Unit filename="ui/Display.h" />
+		<Unit filename="ui/Interface.cpp" />
+		<Unit filename="ui/Interface.h" />
 		<Unit filename="resource.rc">
 			<Option compilerVar="WINDRES" />
 		</Unit>

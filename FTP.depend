@@ -1,0 +1,175 @@
+# depslib dependency file v1.0
+1797171068 source:c:\users\user\documents\ftp\ftp\main.cpp
+	"core/OperationModule.h"
+
+1797171068 source:c:\users\user\documents\ftp\ftp\resource.rc
+	"ftp_version.rc"
+
+1797171068 c:\users\user\documents\ftp\ftp\ftp_version.h
+
+1797171068 c:\users\user\documents\ftp\ftp\ftp_version.rc
+	<windows.h>
+	"ftp_version.h"
+	"languages.generated.rc"
+
+1797171068 c:\users\user\documents\ftp\ftp\languages.generated.rc
+
+1797171068 source:c:\users\user\documents\ftp\ftp\core\commitmodule.cpp
+	"Modules.h"
+
+1797171068 c:\users\user\documents\ftp\ftp\core\modules.h
+	"Settings.h"
+	"Connection.h"
+	"CurlModule.h"
+	"Security.h"
+	"Listing.h"
+	"Measurement.h"
+	"CompareModule.h"
+	"CommitModule.h"
+	"../operations/DownloadModule.h"
+	"../operations/UploadModule.h"
+	"../operations/DeleteModule.h"
+	"OperationModule.h"
+	"../ui/Display.h"
+	"../ui/Interface.h"
+
+1797171068 c:\users\user\documents\ftp\ftp\core\settings.h
+	"AppState.h"
+
+1797171068 c:\users\user\documents\ftp\ftp\core\appstate.h
+	<windows.h>
+	<commctrl.h>
+	<shellapi.h>
+	<tchar.h>
+	<strsafe.h>
+	<string>
+	<sstream>
+	<vector>
+	<fstream>
+	<map>
+	<algorithm>
+	<cstdlib>
+	<initializer_list>
+	<array>
+	<locale>
+	<chrono>
+	<limits>
+	<cmath>
+	"../ftp_version.h"
+	"RateModel.h"
+	"../operations/DownloadModule.h"
+	<functional>
+	<set>
+	<utility>
+
+1797171068 c:\users\user\documents\ftp\ftp\core\ratemodel.h
+	<array>
+	<vector>
+	<chrono>
+	<limits>
+	<algorithm>
+	<cmath>
+	<string>
+	<cstddef>
+	"OperationModule.h"
+
+1797151284 c:\users\user\documents\ftp\ftp\core\downloadmodel.h
+	"RateModel.h"
+	<map>
+	<functional>
+	<utility>
+	<stdexcept>
+
+1797171068 c:\users\user\documents\ftp\ftp\core\connection.h
+	"AppState.h"
+
+1797171068 c:\users\user\documents\ftp\ftp\core\curlmodule.h
+	"AppState.h"
+
+1797171068 c:\users\user\documents\ftp\ftp\core\security.h
+	"AppState.h"
+
+1797171068 c:\users\user\documents\ftp\ftp\core\listing.h
+	"AppState.h"
+
+1797171068 c:\users\user\documents\ftp\ftp\core\measurement.h
+	"AppState.h"
+
+1797171068 c:\users\user\documents\ftp\ftp\core\comparemodule.h
+	"AppState.h"
+
+1797171068 c:\users\user\documents\ftp\ftp\core\commitmodule.h
+	"AppState.h"
+
+1797171068 c:\users\user\documents\ftp\ftp\operations\downloadmodule.h
+	"../core/RateModel.h"
+	<map>
+	<functional>
+	<utility>
+	<stdexcept>
+
+1797171068 c:\users\user\documents\ftp\ftp\operations\uploadmodule.h
+	"../core/AppState.h"
+
+1797171068 c:\users\user\documents\ftp\ftp\operations\deletemodule.h
+	"../core/AppState.h"
+
+1797171068 c:\users\user\documents\ftp\ftp\core\operationmodule.h
+	<cstdint>
+	<windows.h>
+	<tchar.h>
+	<string>
+
+1797171068 c:\users\user\documents\ftp\ftp\ui\display.h
+	"../core/AppState.h"
+
+1797171068 c:\users\user\documents\ftp\ftp\ui\interface.h
+	"../core/AppState.h"
+
+1797171068 source:c:\users\user\documents\ftp\ftp\core\comparemodule.cpp
+	"Modules.h"
+
+1797171068 source:c:\users\user\documents\ftp\ftp\core\connection.cpp
+	"Modules.h"
+
+1797171068 source:c:\users\user\documents\ftp\ftp\core\curlmodule.cpp
+	"Modules.h"
+
+1797171068 source:c:\users\user\documents\ftp\ftp\core\listing.cpp
+	"Modules.h"
+
+1797171068 source:c:\users\user\documents\ftp\ftp\core\measurement.cpp
+	"Modules.h"
+
+1797171068 source:c:\users\user\documents\ftp\ftp\core\operationmodule.cpp
+	"Modules.h"
+	<cerrno>
+
+1797171068 source:c:\users\user\documents\ftp\ftp\core\ratemodel.cpp
+	"RateModel.h"
+
+1797171068 source:c:\users\user\documents\ftp\ftp\core\security.cpp
+	"Modules.h"
+
+1797171068 source:c:\users\user\documents\ftp\ftp\core\settings.cpp
+	"Modules.h"
+
+1797171068 source:c:\users\user\documents\ftp\ftp\operations\deletemodule.cpp
+	"../core/Modules.h"
+
+1797171068 source:c:\users\user\documents\ftp\ftp\operations\downloadmodule.cpp
+	"../core/Modules.h"
+
+1797171068 source:c:\users\user\documents\ftp\ftp\operations\uploadmodule.cpp
+	"../core/Modules.h"
+
+1797171068 source:c:\users\user\documents\ftp\ftp\ui\display.cpp
+	"../core/Modules.h"
+
+1797171068 source:c:\users\user\documents\ftp\ftp\ui\interface.cpp
+	"../core/Modules.h"
+	<commdlg.h>
+
+1797171068 source:c:\users\user\documents\ftp\ftp\core\appstate.cpp
+	"AppState.h"
+
