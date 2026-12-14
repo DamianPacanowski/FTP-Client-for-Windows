@@ -23,6 +23,64 @@ constexpr UINT DiagnosticsControlId = 0x1F10;
 HWND hDiagnostics = NULL;
 constexpr UINT ThemeControlId = 0x1F11;
 HWND hTheme = NULL, hThemeLabel = NULL;
+
+// Connection is synchronous, but its curl wait pumps the UI queue. Keep the
+// main window enabled for paint/move/resize while preventing reentrant commands
+// and changes to the inputs that the connection still reads.
+struct ConnectionUiScope;
+ConnectionUiScope* activeConnectionUi = nullptr;
+struct ConnectionUiScope
+{
+    HWND owner;
+    bool wasConnected = isConnected;
+    const bool preservePanelAppearance = Theme::IsMetal();
+    bool closeRequested = false, quit = false;
+    int quitCode = 0;
+    struct ControlState { HWND hwnd; bool enabled; bool connectionControl; };
+    std::vector<ControlState> controls;
+
+    explicit ConnectionUiScope(HWND window) : owner(window)
+    {
+        HWND connectionControls[] = {hHost, hPort, hProtocol, hLogin, hPassword,
+            hProfile, hSaveProfile, hDeleteProfile, hConnect, hDisconnect, hUpload, hDownload};
+        // A disabled native ListView can paint a gray background even in Metal.
+        // Keep the Metal panels enabled for rendering; gate their input instead.
+        HWND otherControls[] = {preservePanelAppearance ? HWND{} : hLocalList,
+            preservePanelAppearance ? HWND{} : hRemoteList,
+            preservePanelAppearance ? HWND{} : hLog, hTheme, hLanguage, hDiagnostics};
+        for (HWND h : connectionControls) if (h) controls.push_back({h, IsWindowEnabled(h) != FALSE, true});
+        for (HWND h : otherControls) if (h) controls.push_back({h, IsWindowEnabled(h) != FALSE, false});
+        activeConnectionUi = this;
+        for (const auto& c : controls) if (c.enabled) EnableWindow(c.hwnd, FALSE);
+    }
+    bool BlocksPanelInput(HWND target, UINT message) const
+    {
+        if (!preservePanelAppearance || !target) return false;
+        const bool input = (message >= WM_KEYFIRST && message <= WM_KEYLAST) ||
+            (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST) ||
+            (message >= WM_NCMOUSEMOVE && message <= WM_NCXBUTTONDBLCLK) ||
+            message == WM_CONTEXTMENU;
+        if (!input) return false;
+        return (hLocalList && (target == hLocalList || IsChild(hLocalList, target))) ||
+               (hRemoteList && (target == hRemoteList || IsChild(hRemoteList, target))) ||
+               (hLog && (target == hLog || IsChild(hLog, target)));
+    }
+    ~ConnectionUiScope()
+    {
+        // ConnectServer updates connection controls itself on success. Never
+        // restore their old disconnected state over that successful result.
+        for (const auto& c : controls)
+            if (IsWindow(c.hwnd) && (!c.connectionControl || wasConnected == isConnected))
+                EnableWindow(c.hwnd, c.enabled ? TRUE : FALSE);
+        activeConnectionUi = nullptr;
+        if (preservePanelAppearance && IsWindow(owner)) Theme::RefreshWindowBorder(owner);
+        if (quit) PostQuitMessage(quitCode);
+        else if (closeRequested && IsWindow(owner)) PostMessage(owner, WM_CLOSE, 0, 0);
+    }
+    ConnectionUiScope(const ConnectionUiScope&) = delete;
+    ConnectionUiScope& operator=(const ConnectionUiScope&) = delete;
+};
+
 }
 
 HFONT interfaceFont = NULL;
@@ -141,6 +199,7 @@ void ApplySystemMenu(HWND hwnd)
 
 LRESULT CALLBACK LocalizedEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR)
 {
+    if (hwnd == hLog && activeConnectionUi && activeConnectionUi->BlocksPanelInput(hwnd, msg)) return 0;
     const bool traceMessage = msg == WM_CONTEXTMENU || msg == WM_NCDESTROY;
     FTP_TRACE_IF(traceMessage);
     if (traceMessage) FTP_TRACE_VALUE("message_id", msg);
@@ -485,8 +544,8 @@ bool DownloadCancelled() { FTP_TRACE(); return FTP_TRACE_RESULT((OperationStopRe
 void PumpDownloadMessages()
 {
     FTP_TRACE();
-    if (!activeDownload) return;
-    UpdateDownloadProgress();
+    if (!activeDownload && !activeConnectionUi) return;
+    if (activeDownload) UpdateDownloadProgress();
     FlushOperationLog();
     MSG msg = {};
     // Bound a single pump so a flood of mouse messages cannot starve the pipe.
@@ -494,10 +553,21 @@ void PumpDownloadMessages()
     {
         if (msg.message == WM_QUIT)
         {
-            activeDownload->quit = true; activeDownload->quitCode = static_cast<int>(msg.wParam);
-            CancelActiveDownload(); break;
+            if (activeDownload)
+            {
+                activeDownload->quit = true; activeDownload->quitCode = static_cast<int>(msg.wParam);
+                CancelActiveDownload();
+            }
+            else if (activeConnectionUi)
+            {
+                activeConnectionUi->quit = true;
+                activeConnectionUi->quitCode = static_cast<int>(msg.wParam);
+            }
+            break;
         }
-        if (!activeDownload->dialog || !IsDialogMessage(activeDownload->dialog, &msg))
+        if (activeConnectionUi && activeConnectionUi->BlocksPanelInput(msg.hwnd, msg.message))
+            continue;
+        if (!activeDownload || !activeDownload->dialog || !IsDialogMessage(activeDownload->dialog, &msg))
         { TranslateMessage(&msg); DispatchMessage(&msg); }
     }
 }
@@ -523,6 +593,8 @@ HWND chmodEditor = NULL;
 
 LRESULT CALLBACK FileListProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR id, DWORD_PTR)
 {
+    // Also protect directly sent input messages, not just queued mouse/key input.
+    if (activeConnectionUi && activeConnectionUi->BlocksPanelInput(hwnd, msg)) return 0;
     const bool traceMessage = msg == WM_CONTEXTMENU || msg == WM_KEYDOWN || msg == WM_LBUTTONDBLCLK || msg == WM_NCDESTROY;
     FTP_TRACE_IF(traceMessage);
     if (traceMessage) FTP_TRACE_VALUE("message_id", msg);
@@ -1413,6 +1485,13 @@ LRESULT CALLBACK WindowProcedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
         if (message == WM_CLOSE) { CancelActiveDownload(); return 0; }
         if (message == WM_COMMAND || message == WM_NOTIFY) return 0;
     }
+    if (activeConnectionUi)
+    {
+        // Close only after the synchronous connection has unwound; otherwise
+        // its remaining code would access destroyed controls and resources.
+        if (message == WM_CLOSE) { activeConnectionUi->closeRequested = true; return 0; }
+        if (message == WM_COMMAND || message == WM_NOTIFY || message == WM_CONTEXTMENU) return 0;
+    }
     LRESULT captionResult = 0;
     if (Theme::HandleTitleBarMessage(hwnd,message,wParam,lParam,captionResult)) return captionResult;
     switch (message)
@@ -1456,7 +1535,12 @@ LRESULT CALLBACK WindowProcedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
             (LOWORD(wParam) >= 1 && LOWORD(wParam) <= 9)) RunOperation(OperationRequest::FinishChmod, NULL, 1);
         switch (LOWORD(wParam))
         {
-        case 1: RunOperation(OperationRequest::Connect, hwnd); break;
+        case 1:
+        {
+            ConnectionUiScope connectionUi(hwnd);
+            RunOperation(OperationRequest::Connect, hwnd);
+            break;
+        }
         case 2: RunOperation(OperationRequest::Disconnect, hwnd); break;
         case 3: RunOperation(OperationRequest::Upload, hwnd); break;
         case 4: RunOperation(OperationRequest::Download, hwnd); break;

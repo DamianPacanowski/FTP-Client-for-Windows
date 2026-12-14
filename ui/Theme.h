@@ -13,6 +13,7 @@ void InvalidateLayout();
 // Caption controls share the existing Metal header; keep the OS resize frame.
 constexpr int CaptionButtonsWidth = 132;
 void ApplyWindowFrame(HWND window);
+void RefreshWindowBorder(HWND window);
 bool HandleTitleBarMessage(HWND window, UINT message, WPARAM wp, LPARAM lp, LRESULT& result);
 void RefreshControl(HWND control);
 void FitListColumns(HWND list, bool force);

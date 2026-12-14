@@ -1,6 +1,6 @@
 # FTP / FTPS / SFTP Client for Windows
 
-**Current version: 1.0.49**
+**Current version: 1.0.50**
 
 A native Windows desktop file transfer client written in C++17 using the Win32 API, GDI and GDI+. It uses `curl.exe` for file transfers and does not require Qt or another external GUI framework.
 
@@ -12,6 +12,8 @@ A native Windows desktop file transfer client written in C++17 using the Win32 A
 - Remote CHMOD management and permission metadata synchronization for supported filesystems and servers.
 - Metal and Native interface themes, selectable without restarting the application. Metal is the default for new settings.
 - Integrated metallic title bar with application icon, version, theme and language selectors, and window controls.
+- Matching vertical and horizontal Metal scrollbars in the local and remote file lists and operation console, retaining native scrolling behavior.
+- Responsive main window while waiting for a connection attempt, including server timeouts.
 - Switchable diagnostics: a minimalist operation log by default, detailed function tracing and protocol diagnostics when enabled.
 - Transfer measurements, operation summaries and full log export.
 - English and Polish language resources, automatic language detection and persistent language preferences.
@@ -37,7 +39,7 @@ Download the available `FTP_Setup.exe` from [Releases](https://github.com/Damian
 
 Output: `bin/Release/FTP.exe`.
 
-The project includes `ui/Theme.cpp` for both Debug and Release, with `gdiplus` already configured. No manual additions to the linker configuration are needed.
+The project includes `ui/Theme.cpp` for both Debug and Release, with `gdiplus` already configured. No manual additions to the linker configuration are needed. The client resource script embeds `FTP.manifest`, which declares Windows compatibility for layered child windows used by the Metal scrollbars.
 
 ### Installer
 
@@ -73,7 +75,7 @@ During development, a real FTPS test of 35 files and 14 directories (407,129 byt
 | 1.0.38 | 219.866391 s |
 | 1.0.47 (Diagnostics OFF) | 91.307682 s |
 
-This represents a 58.47% reduction for these observed runs, not a guaranteed speedup. Network conditions differ between runs. This benchmark predates the visual changes in 1.0.48–1.0.49; it is not a new benchmark of 1.0.49.
+This represents a 58.47% reduction for these observed runs, not a guaranteed speedup. Network conditions differ between runs. This benchmark predates the visual and connection-interface changes in 1.0.48–1.0.50; it is not a new benchmark of 1.0.50.
 
 ## Languages
 
@@ -89,6 +91,15 @@ Client and installer include English and Polish. The client supports editable UT
 - SFTP has been exercised in local protocol tests during development; validation on the intended production hosting server remains pending.
 
 ## Release history
+
+### 1.0.50
+- Kept the main window responsive while waiting for curl during connection attempts, including timeouts.
+- Prevented re-entrant connection commands and restored controls after the connection attempt finishes.
+- Preserved Metal panel colors during connection attempts and corrected native frame repainting.
+- Introduced Metal scrollbars in the local file list, remote file list and operation console, using independent layered child windows to avoid native hover repainting.
+- Preserved native scrolling behavior and the Native theme.
+- Added the Windows compatibility manifest and connection UI / scrollbar regression tests.
+- Left connection validation, timeout values, AUTO/PASV fallback and transfer logic unchanged. Closing the window during a connection attempt is deferred until that attempt finishes; it does not cancel the attempt.
 
 ### 1.0.49
 - Integrated Metal title bar with logo and version on the left, theme and language selectors and window controls on the right.
