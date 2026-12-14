@@ -1,5 +1,6 @@
 #include "../core/Modules.h"
 #include <commdlg.h>
+#include "Theme.h"
 
 HWND hProfile, hSaveProfile, hDeleteProfile;
 
@@ -16,6 +17,13 @@ HWND hLocalTitle, hRemoteTitle;
 HWND hConnectionLabel, hHostLabel, hPortLabel, hLoginLabel, hPasswordLabel;
 
 HWND hLanguage;
+
+namespace {
+constexpr UINT DiagnosticsControlId = 0x1F10;
+HWND hDiagnostics = NULL;
+constexpr UINT ThemeControlId = 0x1F11;
+HWND hTheme = NULL, hThemeLabel = NULL;
+}
 
 HFONT interfaceFont = NULL;
 
@@ -60,9 +68,23 @@ HFONT InterfaceFont()
 RECT MinimumWindowRect()
 {
     FTP_TRACE();
-    RECT minimum = {0, 0, MIN_CLIENT_WIDTH, MIN_CLIENT_HEIGHT};
-    AdjustWindowRectEx(&minimum, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, FALSE, 0);
+    RECT minimum = {0, 0, MIN_CLIENT_WIDTH, Theme::IsMetal() ? 480 : MIN_CLIENT_HEIGHT};
+    DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+    if (Theme::IsMetal()) style &= ~static_cast<DWORD>(WS_CAPTION);
+    AdjustWindowRectEx(&minimum, style, FALSE, 0);
     return minimum;
+}
+
+namespace {
+void EnsureThemeWindowHeight(HWND hwnd)
+{
+    if (!Theme::IsMetal() || IsZoomed(hwnd) || IsIconic(hwnd)) return;
+    RECT client={}, outer={};
+    GetClientRect(hwnd,&client);
+    if (client.bottom >= 480 || !GetWindowRect(hwnd,&outer)) return;
+    SetWindowPos(hwnd,NULL,0,0,outer.right-outer.left,outer.bottom-outer.top+480-client.bottom,
+                 SWP_NOMOVE|SWP_NOZORDER|SWP_NOACTIVATE);
+}
 }
 
 void FillLanguageCombo()
@@ -254,6 +276,7 @@ LRESULT CALLBACK InputBoxProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             340, 88, 95, 26, hwnd, (HMENU)IDCANCEL, NULL, NULL);
         SendMessage(hCancel, WM_SETFONT, (WPARAM)font, TRUE);
 
+        Theme::ApplyDialog(hwnd);
         SetFocus(hEdit);
         SendMessage(hEdit, EM_SETSEL, 0, -1);
         break;
@@ -364,6 +387,7 @@ INT_PTR CALLBACK ConfirmProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM lParam)
         HWND no = CreateWindow(_T("BUTTON"), Tr("ui.no"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
                                r.right - 112, r.bottom - 38, 100, 26, dlg, (HMENU)IDNO, NULL, NULL);
         for (HWND h : {label, yes, no}) SendMessage(h, WM_SETFONT, (WPARAM)font, TRUE);
+        Theme::ApplyDialog(dlg);
         SendMessage(dlg, DM_SETDEFID, IDNO, 0);
         SetFocus(no);
         return FALSE;
@@ -444,6 +468,7 @@ INT_PTR CALLBACK DownloadProgressProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
         p->cancel = CreateWindow(_T("BUTTON"), Tr(p->kind == OperationKind::Download ? "ui.cancel" : "operation.stop"), WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
             r.right - 122, r.bottom - 42, 110, 30, dlg, (HMENU)IDCANCEL, NULL, NULL);
         for (HWND h : {p->status, p->counts, p->progressTotal, p->speed, p->overallTotal, p->cancel}) SendMessage(h, WM_SETFONT, (WPARAM)InterfaceFont(), TRUE);
+        Theme::ApplyDialog(dlg);
         return TRUE;
     }
     if (msg == WM_CLOSE || (msg == WM_COMMAND && (LOWORD(wParam) == IDCANCEL || LOWORD(wParam) == IDOK)))
@@ -690,15 +715,27 @@ void CreateControls(HWND hwnd)
         WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL,
         1010, 10, 100, 240, hwnd, (HMENU)9, NULL, NULL);
 
+    hDiagnostics = create(_T("BUTTON"), Tr("settings.diagnostics"),
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+        825, 10, 175, 32, hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(DiagnosticsControlId)), NULL, NULL);
+    if (hDiagnostics) send(hDiagnostics, BM_SETCHECK, OperationDiagnosticsEnabled() ? BST_CHECKED : BST_UNCHECKED, 0);
+
+    hThemeLabel = create(_T("STATIC"), Tr("settings.theme"), WS_CHILD | WS_VISIBLE | SS_NOPREFIX,
+        0, 0, 60, 25, hwnd, NULL, NULL, NULL);
+    hTheme = create(_T("COMBOBOX"), _T(""), WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+        0, 0, 120, 160, hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(ThemeControlId)), NULL, NULL);
+    send(hTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(_T("Metal")));
+    send(hTheme, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(_T("Native")));
+    send(hTheme, CB_SETCURSEL, static_cast<int>(Theme::Current()), 0);
     HWND controls[] = {
         hProfile, hSaveProfile, hDeleteProfile,
         hHost, hPort, hProtocol, hLogin, hPassword,
         hConnect, hDisconnect, hUpload, hDownload,
         hLocalList, hRemoteList, hLog, hLogLabel, hLocalTitle, hRemoteTitle,
-        hConnectionLabel, hHostLabel, hPortLabel, hLoginLabel, hPasswordLabel, hLanguage
+        hConnectionLabel, hHostLabel, hPortLabel, hLoginLabel, hPasswordLabel, hLanguage, hDiagnostics, hThemeLabel, hTheme
     };
     for (HWND h : controls) add(h);
-    for (HWND combo : {hProfile, hProtocol, hLanguage})
+    for (HWND combo : {hProfile, hProtocol, hLanguage, hTheme})
     {
         send(combo, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), 24);
         send(combo, CB_SETITEMHEIGHT, 0, 24);
@@ -749,7 +786,7 @@ void ApplyLanguage(HWND hwnd)
         {hConnectionLabel,"ui.connection"},{hSaveProfile,"ui.save"},{hDeleteProfile,"ui.delete"},
         {hHostLabel,"ui.host"},{hPortLabel,"ui.port"},{hLoginLabel,"ui.login"},{hPasswordLabel,"ui.password"},
         {hConnect,"ui.connect"},{hDisconnect,"ui.disconnect"},{hUpload,"ui.upload"},{hDownload,"ui.download"},
-        {hLogLabel,"ui.console"}
+        {hLogLabel,"ui.console"},{hDiagnostics,"settings.diagnostics"},{hThemeLabel,"settings.theme"}
     };
     for (const auto& caption : captions) SetWindowText(caption.control, Tr(caption.key));
     const char* keys[] = {"column.name","column.size","column.type","column.date","column.chmod"};
@@ -807,52 +844,89 @@ void ResizeControls(HWND hwnd)
     GetClientRect(hwnd, &rc);
     int w = rc.right, h = rc.bottom;
     if (w < 100 || h < 100) return;
-    const int m = 10, gap = 10;
+    const bool metal = Theme::IsMetal();
+    const int top = metal ? 66 : 0;
+    const int m = metal ? 12 : 10, gap = metal ? 16 : 10;
     auto move = [](HWND control, int x, int y, int width, int height) { FTP_TRACE_NAMED("ResizeControls::move");
         if (control) MoveWindow(control, x, y, (std::max)(1, width), (std::max)(1, height), TRUE);
     };
-    // First row: compact language selector anchored to the right edge.
-    const int languageWidth = 100;
-    int profileWidth = (std::max)(120, (std::min)(w-440, (w-680)/2+190));
+    // Keep the existing controls and tab/event paths. Reserve space for the theme selector.
+    const int languageWidth = 100, diagnosticsWidth = 175, themeWidth = 112, themeLabelWidth = 58;
+    const int diagnosticsX = w-m-languageWidth-gap-diagnosticsWidth;
+    const int themeX = diagnosticsX-gap-themeWidth;
+    const int themeLabelX = themeX-themeLabelWidth;
+    int profileWidth = (std::max)(120, (std::min)(themeLabelX-m-104-5-97-92-gap, (w-680)/2+190));
     int x = m;
-    move(hConnectionLabel,x,16,100,24); x += 104;
-    move(hProfile,x,10,profileWidth,220); x += profileWidth + 5;
-    move(hSaveProfile,x,10,92,32); x += 97;
-    move(hDeleteProfile,x,10,92,32);
-    move(hLanguage,w-m-languageWidth,10,languageWidth,220);
-    // Second row: reserve enough space for the larger bilingual captions.
+    move(hConnectionLabel,x,16+top,100,24); x += 104;
+    move(hProfile,x,10+top,profileWidth,220); x += profileWidth + 5;
+    move(hSaveProfile,x,10+top,92,32); x += 97;
+    move(hDeleteProfile,x,10+top,92,32);
+    // Metal places the selectors beside the version in the header.
+    // Keep the profile and diagnostics positions, and the Native layout, unchanged.
+    const int languageRight = w-m-(metal ? Theme::CaptionButtonsWidth : 0);
+    const int selectorX = metal ? languageRight-languageWidth-gap-themeWidth : themeX;
+    const int selectorTop = metal ? 0 : top;
+    move(hThemeLabel,selectorX-themeLabelWidth,16+selectorTop,themeLabelWidth,24);
+    if (hThemeLabel) ShowWindow(hThemeLabel, metal ? SW_HIDE : SW_SHOWNA);
+    move(hTheme,selectorX,10+selectorTop,themeWidth,160);
+    move(hLanguage,languageRight-languageWidth,10+selectorTop,languageWidth,220);
+    move(hDiagnostics,diagnosticsX,10+top,diagnosticsWidth,32);
     int extra = (std::max)(0, w - MIN_CLIENT_WIDTH), hostWidth = 125 + extra/3;
     int loginWidth = 105 + extra/3, passWidth = 105 + extra - 2*(extra/3);
     x = m;
-    move(hHostLabel,x,54,43,24); x += 43;
-    move(hHost,x,48,hostWidth,31); x += hostWidth+6;
-    move(hPortLabel,x,54,38,24); x += 38;
-    move(hPort,x,48,48,31); x += 54;
-    move(hProtocol,x,48,140,150); x += 146;
-    move(hLoginLabel,x,54,47,24); x += 47;
-    move(hLogin,x,48,loginWidth,31); x += loginWidth+6;
-    move(hPasswordLabel,x,54,80,24); x += 80;
-    move(hPassword,x,48,passWidth,31); x += passWidth+6;
-    move(hConnect,x,48,90,32); x += 95;
-    move(hDisconnect,x,48,w-m-x,32);
+    move(hHostLabel,x,54+top,43,24); x += 43;
+    move(hHost,x,48+top,hostWidth,31); x += hostWidth+6;
+    move(hPortLabel,x,54+top,38,24); x += 38;
+    move(hPort,x,48+top,48,31); x += 54;
+    move(hProtocol,x,48+top,140,150); x += 146;
+    int passwordLabelWidth = 80;
+    if (metal)
+    {
+        HDC dc = GetDC(hPasswordLabel);
+        if (dc)
+        {
+            HGDIOBJ oldFont = SelectObject(dc, InterfaceFont());
+            if (oldFont && oldFont != HGDI_ERROR)
+            {
+                const TCHAR* caption = Tr("ui.password");
+                SIZE extent = {};
+                if (GetTextExtentPoint32(dc, caption, static_cast<int>(_tcslen(caption)), &extent))
+                    passwordLabelWidth = (std::min)(80, (std::max)(1, static_cast<int>(extent.cx) + 4));
+                SelectObject(dc, oldFont);
+            }
+            ReleaseDC(hPasswordLabel, dc);
+        }
+        // Anchor the password edit and the remaining controls in their existing positions.
+        x += 80 - passwordLabelWidth;
+    }
+    move(hLoginLabel,x,54+top,47,24); x += 47;
+    move(hLogin,x,48+top,loginWidth,31); x += loginWidth+6;
+    move(hPasswordLabel,x,54+top,passwordLabelWidth,24); x += passwordLabelWidth;
+    move(hPassword,x,48+top,passWidth,31); x += passWidth+6;
+    move(hConnect,x,48+top,90,32); x += 95;
+    move(hDisconnect,x,48+top,w-m-x,32);
     int left = (w-2*m-gap)/2, right = w-2*m-gap-left;
     int rightX = m+left+gap;
     int logHeight = (std::max)(100, (std::min)(220, h/5));
     int logTop = h-m-logHeight;
     int logLabelY = logTop-26;
-    int buttonY = logLabelY-42;
-    int listHeight = (std::max)(1, buttonY-10-118);
-    move(hLocalTitle,m,90,left,25);
-    move(hRemoteTitle,rightX,90,right,25);
-    move(hLocalList,m,118,left,listHeight);
-    move(hRemoteList,rightX,118,right,listHeight);
+    int buttonY = logLabelY-(metal?48:42);
+    int listTop = 118+top+(metal?7:0);
+    int listHeight = (std::max)(1, buttonY-10-listTop);
+    move(hLocalTitle,m, listTop-28,left,25);
+    move(hRemoteTitle,rightX,listTop-28,right,25);
+    move(hLocalList,m,listTop,left,listHeight);
+    move(hRemoteList,rightX,listTop,right,listHeight);
     move(hUpload,w/2-145,buttonY,140,32);
     move(hDownload,w/2+5,buttonY,140,32);
     move(hLogLabel,m,logLabelY,w-2*m,24);
     move(hLog,m,logTop,w-2*m,logHeight);
+    Theme::InvalidateLayout();
+    InvalidateRect(hwnd,NULL,TRUE);
     HWND lists[] = {hLocalList,hRemoteList};
     for (HWND list : lists)
     {
+        if (metal) { Theme::FitListColumns(list,true); continue; }
         RECT lr = {};
         GetClientRect(list, &lr);
         int available = lr.right - GetSystemMetrics(SM_CXVSCROLL);
@@ -1129,44 +1203,52 @@ void FinishChmodEdit(bool commit)
     if (mode.empty()) { AddLog("log.chmod_invalid"); return; }
     bool remote = state.list == hRemoteList;
     if (remote ? (!isConnected || state.directory != currentRemotePath) : state.directory != currentLocalPath) return;
-    if (remote && IsSftpSession())
+    if (remote)
     {
         std::vector<Text> names;
         for (const auto& entry : state.entries) if (entry.kind != KIND_UNSUPPORTED) names.push_back(entry.name);
         std::map<Text, RemoteModeInfo> snapshot; std::vector<PanelRow> panel;
-        if (!ReadSftpEditSnapshot(state.directory, names, snapshot, panel))
+        if (!ReadRemoteEditSnapshot(state.directory, names, snapshot, panel))
         { AddLog("log.remote_listing_unsafe"); return; }
-        for (const auto& entry : state.entries)
+        std::vector<std::pair<Text, Text>> changes;
+        std::vector<size_t> changeIndexes;
+        std::vector<bool> results(state.entries.size(), false);
+        for (size_t i = 0; i < state.entries.size(); ++i)
         {
-            const Text path = JoinPath(state.directory, entry.name, _T('/'));
+            const auto& entry = state.entries[i];
             const auto before = snapshot.find(entry.name);
-            bool ok = false;
-            if (entry.kind != KIND_UNSUPPORTED && before != snapshot.end() && before->second.exists &&
-                before->second.directory == (entry.kind == KIND_FOLDER))
-            {
-                ok = before->second.mode == mode || ApplyRemoteMode(path, mode);
-                RecordSftpEditRow(panel, entry.name, before->second.directory, false, ok, mode);
-            }
-            AddLog(ok ? "log.chmod_remote_ok" : "log.chmod_remote_failed", path + _T(" = ") + mode);
+            if (entry.kind == KIND_UNSUPPORTED || before == snapshot.end() || !before->second.exists ||
+                before->second.directory != (entry.kind == KIND_FOLDER)) continue;
+            const auto decision = CHMOD(mode, before->second.mode, true);
+            if (decision.applyRemote)
+            { changes.emplace_back(JoinPath(state.directory, entry.name, _T('/')), decision.desired); changeIndexes.push_back(i); }
+            else results[i] = !decision.desired.empty();
         }
+        const auto acknowledged = ApplyRemoteModes(changes);
+        for (size_t j = 0; j < changeIndexes.size(); ++j)
+        {
+            const size_t i = changeIndexes[j]; results[i] = acknowledged[j];
+            const auto& entry = state.entries[i];
+            RecordSftpEditRow(panel, entry.name, entry.kind == KIND_FOLDER, false, results[i], mode);
+        }
+        for (size_t i = 0; i < state.entries.size(); ++i)
+            AddLog(results[i] ? "log.chmod_remote_ok" : "log.chmod_remote_failed",
+                JoinPath(state.directory, state.entries[i].name, _T('/')) + _T(" = ") + mode);
         RefreshChmodPanel(state.list, state.entries, &panel);
         return;
     }
+    std::vector<std::pair<Text, ModeDecision>> decisions;
     for (const auto& entry : state.entries)
     {
-        if (entry.kind == KIND_UNSUPPORTED) { AddLog(remote ? "log.chmod_remote_failed" : "log.chmod_local_failed", entry.name); continue; }
-        Text path = JoinPath(state.directory, entry.name, remote ? _T('/') : _T('\\'));
-        bool ok = false;
-        if (remote && IsSafeRemoteName(entry.name))
-        {
-            RemoteModeInfo before;
-            bool directory = entry.kind == KIND_FOLDER;
-            if (LookupRemoteMode(path, before) && before.exists && before.directory == directory)
-                ok = before.mode == mode || SetRemoteMode(path, directory, mode);
-        }
-        else if (!remote && IsSafeLocalName(entry.name)) ok = WriteLocalMode(path, mode);
-        AddLog(remote ? (ok ? "log.chmod_remote_ok" : "log.chmod_remote_failed") :
-                        (ok ? "log.chmod_local_ok" : "log.chmod_local_failed"), path + _T(" = ") + mode);
+        if (entry.kind == KIND_UNSUPPORTED || !IsSafeLocalName(entry.name))
+        { AddLog("log.chmod_local_failed", entry.name); continue; }
+        Text path = JoinPath(state.directory, entry.name, _T('\\'));
+        decisions.emplace_back(path, CHMOD(mode, ReadLocalMode(path), false));
+    }
+    for (const auto& item : decisions)
+    {
+        const bool ok = !item.second.desired.empty() && (!item.second.writeLocal || WriteLocalMode(item.first, item.second.desired));
+        AddLog(ok ? "log.chmod_local_ok" : "log.chmod_local_failed", item.first + _T(" = ") + mode);
     }
     RefreshChmodPanel(state.list, state.entries);
 }
@@ -1318,14 +1400,25 @@ LRESULT CALLBACK WindowProcedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
         if (message == WM_SIZE) { FTP_TRACE_VALUE("size_type", wParam); FTP_TRACE_VALUE("width", LOWORD(lParam)); FTP_TRACE_VALUE("height", HIWORD(lParam)); }
         if (message == WM_NOTIFY && lParam) FTP_TRACE_VALUE("notification_code_u32", static_cast<unsigned>(reinterpret_cast<LPNMHDR>(lParam)->code));
     }
+    // Rendering notifications must work even while transfer input is blocked.
+    if (Theme::IsMetal() && message == WM_NOTIFY && lParam)
+    {
+        const auto* header = reinterpret_cast<LPNMHDR>(lParam);
+        if (header->code == NM_CUSTOMDRAW && (header->hwndFrom == hLocalList || header->hwndFrom == hRemoteList))
+            return Theme::ListGrid(reinterpret_cast<NMLVCUSTOMDRAW*>(lParam));
+    }
+    if (message == WM_COMMAND && lParam) Theme::RefreshControl(reinterpret_cast<HWND>(lParam));
     if (activeDownload)
     {
         if (message == WM_CLOSE) { CancelActiveDownload(); return 0; }
         if (message == WM_COMMAND || message == WM_NOTIFY) return 0;
     }
+    LRESULT captionResult = 0;
+    if (Theme::HandleTitleBarMessage(hwnd,message,wParam,lParam,captionResult)) return captionResult;
     switch (message)
     {
     case WM_CREATE:
+        Theme::Initialize();
         CreateControls(hwnd);
         AddLog("log.ready");
         for (const auto& notice : startupNotices) AddLog(notice.key, notice.filename);
@@ -1338,10 +1431,22 @@ LRESULT CALLBACK WindowProcedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
         FillLanguageCombo();
         ApplyLanguage(hwnd);
         UpdateConnectionControls();
+        Theme::ApplyWindowFrame(hwnd);
+        ResizeControls(hwnd);
+        Theme::ApplyMain(hwnd,hLocalList,hRemoteList,hLog);
         SetTimer(hwnd, OperationLogTimer, 1000, NULL);
         FlushOperationLog(true);
         break;
 
+    case WM_PAINT:
+        if (Theme::IsMetal()) { Theme::PaintMain(hwnd,hLocalList,hRemoteList,hLog,hDisconnect,hThemeLabel); return 0; }
+        return DefWindowProc(hwnd,message,wParam,lParam);
+    case WM_ERASEBKGND:
+        if (Theme::IsMetal()) return 1;
+        return DefWindowProc(hwnd,message,wParam,lParam);
+    case WM_CTLCOLORSTATIC: case WM_CTLCOLOREDIT: case WM_CTLCOLORLISTBOX: case WM_CTLCOLORBTN:
+        if (HBRUSH b=Theme::ControlColor(message,reinterpret_cast<HDC>(wParam),reinterpret_cast<HWND>(lParam))) return reinterpret_cast<LRESULT>(b);
+        return DefWindowProc(hwnd,message,wParam,lParam);
     case WM_TIMER:
         if (wParam == OperationLogTimer) { FlushOperationLog(true); return 0; }
         return DefWindowProc(hwnd, message, wParam, lParam);
@@ -1371,6 +1476,32 @@ LRESULT CALLBACK WindowProcedure(HWND hwnd, UINT message, WPARAM wParam, LPARAM 
         case 7: RunOperation(OperationRequest::SaveProfile, hwnd); break;
         case 8: RunOperation(OperationRequest::DeleteProfile, hwnd); break;
         case 9: if (HIWORD(wParam) == CBN_SELCHANGE) RunOperation(OperationRequest::ChangeLanguage, hwnd); break;
+        case ThemeControlId:
+            if (HIWORD(wParam) == CBN_SELCHANGE && hTheme && reinterpret_cast<HWND>(lParam) == hTheme)
+            {
+                LRESULT selected = SendMessage(hTheme,CB_GETCURSEL,0,0);
+                if (selected == 0 || selected == 1)
+                {
+                    if (!Theme::Select(static_cast<Theme::Style>(selected)))
+                        MessageBox(hwnd,Tr("settings.theme_save_failed"),Tr("settings.title"),MB_OK|MB_ICONWARNING);
+                    SendMessage(hTheme,CB_SETCURSEL,static_cast<int>(Theme::Current()),0);
+                    Theme::ApplyWindowFrame(hwnd);
+                    EnsureThemeWindowHeight(hwnd);
+                    ResizeControls(hwnd);
+                    Theme::ApplyMain(hwnd,hLocalList,hRemoteList,hLog);
+                }
+            }
+            break;
+        case DiagnosticsControlId:
+            if (HIWORD(wParam) == BN_CLICKED && hDiagnostics && reinterpret_cast<HWND>(lParam) == hDiagnostics)
+            {
+                const bool enabled = SendMessage(hDiagnostics, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                if (!SaveDiagnosticSettings(enabled))
+                    MessageBox(hwnd, Tr("settings.diagnostics_save_failed"), Tr("settings.title"), MB_OK | MB_ICONWARNING);
+                SendMessage(hDiagnostics, BM_SETCHECK, OperationDiagnosticsEnabled() ? BST_CHECKED : BST_UNCHECKED, 0);
+                FlushOperationLog(true);
+            }
+            break;
 
         // Polecenia menu kontekstowego
         case ID_CTX_LOCAL_OPEN:
@@ -1607,6 +1738,7 @@ void ShowMainWindow(HWND hwnd, int nCmdShow)
         if (!savedMaximized && (IsZoomed(hwnd) || IsIconic(hwnd))) ShowWindow(hwnd, SW_RESTORE);
     }
     else ShowWindow(hwnd, nCmdShow);
+    EnsureThemeWindowHeight(hwnd);
     UpdateWindow(hwnd);
 }
 
@@ -1633,6 +1765,7 @@ int RunMainMessageLoop()
 void ReleaseInterfaceResources()
 {
     FTP_TRACE();
+    Theme::Shutdown();
     if (interfaceFont) DeleteObject(interfaceFont);
 }
 

@@ -78,7 +78,9 @@ class Handler(socketserver.BaseRequestHandler):
     elif cmd=='MKD': path(arg).mkdir(); send('257 made')
     elif cmd=='RMD': path(arg).rmdir(); send('250 removed')
     elif cmd=='SITE':
-     op,mode,p=arg.split(' ',2); path(p).chmod(int(mode,8)); send('200 chmod')
+     op,mode,p=arg.split(' ',2)
+     if op!='CHMOD' or not path(p).exists(): send('550 no target')
+     else: path(p).chmod(int(mode,8)); send('200 chmod')
     elif cmd=='QUIT': send('221 bye'); return
     elif cmd=='NOOP': send('200 ok')
     else: send('502 unsupported')
@@ -118,6 +120,16 @@ for tls in (False,True):
  # upload/delete preserve independent statuses, no mutation retry
  (data/'upload').mkdir(exist_ok=True); local=out/'source'; local.write_bytes(b'hello'); (data/'upload'/'u0').write_bytes(b'old'); (data/'upload'/'u0').chmod(0o600)
  p=batch([['-T',str(local),'-o',os.devnull]+auth+[base+f'/upload/u{i}'] for i in range(24)]); check(p,24); assert all((data/'upload'/f'u{i}').read_bytes()==b'hello' for i in range(24)); assert stat.S_IMODE((data/'upload'/'u0').stat().st_mode)==0o600; print('24 STOR: successful, existing mode 600 unchanged',flush=True)
+ # CHMOD-only batches use the same --head, --quote and --next pattern as RemoteModeJob.
+ c=counts['CONNECT']; listed=sum(counts[k] for k in ('LIST','NLST','MLSD'))
+ p=batch([['--head','-Q',f'SITE CHMOD 640 upload/u{i}']+auth+[base+'/'] for i in range(24)])
+ check(p,24); assert counts['CONNECT']-c==1,counts
+ assert all(stat.S_IMODE((data/'upload'/f'u{i}').stat().st_mode)==0o640 for i in range(24))
+ p=batch([['--head','-Q',f'SITE CHMOD {m} upload/{name}']+auth+[base+'/'] for name,m in [('u0','600'),('missing','600'),('u1','644')]])
+ assert b'FTPCLIENT_STATUS_0:0' in p.stdout and b'FTPCLIENT_STATUS_1:21' in p.stdout and b'FTPCLIENT_STATUS_2:0' in p.stdout,p.stdout
+ assert stat.S_IMODE((data/'upload'/'u0').stat().st_mode)==0o600 and stat.S_IMODE((data/'upload'/'u1').stat().st_mode)==0o644
+ assert sum(counts[k] for k in ('LIST','NLST','MLSD'))==listed
+ print('24 CHMOD: one control connection; failure isolated, no LIST/NLST/MLSD',flush=True)
  p=batch([['--head','--ftp-method','nocwd','-o',os.devnull,'-Q',f'DELE upload/u{i}']+auth+[base+'/'] for i in range(24)]); check(p,24); assert not list((data/'upload').iterdir()); print('24 DELE: successful',flush=True)
  p=batch([['--ftp-method','singlecwd','-o',str(out/'emptylist'),'--request','LIST -a']+auth+[base+'/deep/empty/'],['--ftp-method','singlecwd','-o',str(out/'emptynames'),'--list-only','--request','NLST -a']+auth+[base+'/deep/empty/']]); assert b'FTPCLIENT_STATUS_0:0' in p.stdout and b'FTPCLIENT_STATUS_1:0' not in p.stdout and (out/'emptylist').read_bytes()==b''; print('empty LIST success / NLST failure separated',flush=True)
 srv.shutdown(); srv.server_close(); scratch.cleanup()

@@ -24,3 +24,7 @@ bool RemoteCommand(const TCHAR* verb, const Text& path);
 
 void SetSftpCurlExecutable(const Text& path);
 bool SupportsSftp();
+
+CurlJob RemoteMutationJob(const TCHAR* verb, const Text& path);
+CurlJob RemoteModeJob(const Text& path, const Text& mode);
+std::vector<bool> ApplyRemoteModes(const std::vector<std::pair<Text, Text>>& changes);

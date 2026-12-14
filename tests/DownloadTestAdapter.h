@@ -46,7 +46,8 @@ struct RemoteModeInfo {bool exists=false,directory=false,observed=false,listedEn
 enum class OperationKind {Download,Upload,Delete};
 enum class DownloadPhase {None,Listing,Prepare,Transfer,Compare,Done};
 enum class DownloadEntryStatus {Pending,Ready,Received,Skipped,Failed,Verified};
-struct DownloadEntryState {DownloadEntryStatus status=DownloadEntryStatus::Pending;Text temp;bool existed=false;};
+struct ModeDecision {Text desired;bool applyRemote=false,writeLocal=false;};
+struct DownloadEntryState {DownloadEntryStatus status=DownloadEntryStatus::Pending;Text temp;bool existed=false;ModeDecision mode;};
 struct DeleteLiveCounts {size_t saved=0,failed=0;};
 struct DownloadProgress {
  OperationKind kind=OperationKind::Download; DownloadPhase downloadPhase=DownloadPhase::None;
@@ -93,6 +94,7 @@ inline Text FromBytes(const std::string& s){return s;}
 inline Text FormatRateNumber(double x,int=2){return std::to_string(x);}
 inline Text FinalMeasuredRate(const TransferRate&r,bool deletion){auto n=FinalSpeed(r,deletion);return n.valid?std::to_string(n.value):"-";}
 inline void LogRateIntervals(const TransferRate&,size_t,bool,bool=false){}
+inline bool operationDiagnosticsEnabled = true;
 inline void AddLog(const char* key,const Text& value=Text()){logs.emplace_back(key,value);}
 inline void UpdateDownloadProgress(bool=false){}
 inline void PumpDownloadMessages(){}
@@ -110,7 +112,11 @@ inline void UpdateWindow(HWND){}
 inline Text JoinPath(const Text& parent,const Text& name,char sep){return parent+((!parent.empty()&&parent.back()==sep)?Text():Text(1,sep))+name;}
 inline bool IsSafeLocalName(const Text& s){return !s.empty()&&s!="."&&s!=".."&&s.back()!='.'&&s.back()!=' '&&s.find_first_of("\\/:*?\"<>|")==Text::npos;}
 inline bool IsSafeRemoteName(const Text& s){return !s.empty()&&s!="."&&s!=".."&&s.find_first_of("/\\\r\n")==Text::npos;}
+#ifdef FTP_REAL_DELETE_TEST
 inline Text NormalizeMode(const Text& s){return ((s.size()==3||s.size()==4)&&s.find_first_not_of("01234567")==Text::npos)?s:Text();}
+#else
+Text NormalizeMode(const Text& s);
+#endif
 inline void PrefetchSiblingListings(const Text&,const std::vector<TreeEntry>&,size_t,RemoteListingCache&){}
 #ifdef FTP_REAL_DELETE_TEST
 void SimulateListingTime();
@@ -122,7 +128,7 @@ SimulateListingTime();
 assert(activeDownload->kind!=OperationKind::Download||activeDownload->downloadPhase==DownloadPhase::Listing);++listingCalls[path];if(listingFailures.count(path)||!remoteTree.count(path))return false;out=remoteTree[path];return true;}
 inline bool LookupRemoteMode(const Text& path,RemoteModeInfo& info,RemoteListingCache* =nullptr){assert(activeDownload->downloadPhase==DownloadPhase::Listing);++lookupCalls;auto n=path.find_last_of('/');auto parent=n?path.substr(0,n):"/";for(auto& x:remoteTree[parent])if(x.name==path.substr(n+1)){info.exists=true;info.directory=x.directory;info.mode=x.verifiedMode;info.bytes=x.bytes;info.bytesKnown=x.bytesKnown;return true;}return false;}
 inline bool ReadLocalChildren(const Text& path,std::vector<TreeEntry>& out){assert(activeDownload->kind!=OperationKind::Download||activeDownload->downloadPhase==DownloadPhase::Compare);out.clear();std::error_code ec;for(auto& x:fs::directory_iterator(native(path),ec)){if(x.is_symlink())return false;out.push_back({x.path().filename().string(),x.is_directory()});}return !ec;}
-inline Text ReadLocalMode(const Text& path){assert(activeDownload->downloadPhase==DownloadPhase::Compare);auto it=modes.find(path);return it==modes.end()?Text():it->second;}
+inline Text ReadLocalMode(const Text& path){assert(activeDownload->downloadPhase==DownloadPhase::Prepare||activeDownload->downloadPhase==DownloadPhase::Compare);auto it=modes.find(path);return it==modes.end()?Text():it->second;}
 inline bool WriteLocalMode(const Text& path,const Text& mode){assert(activeDownload->downloadPhase==DownloadPhase::Compare);++chmodCalls;if(denyMode)return false;modes[path]=mode;return true;}
 inline bool SyncLocalMode(const Text& path,const Text& mode){return WriteLocalMode(path,mode);}
 struct DownloadSession{DownloadProgress progress;explicit DownloadSession(HWND,OperationKind kind=OperationKind::Download){progress.kind=kind;activeDownload=&progress;progress.started=progress.stageStarted=RateClock();}bool ready()const{return true;}~DownloadSession(){lastProgress=progress;activeDownload=nullptr;}};
@@ -143,7 +149,7 @@ inline DownloadCurlJob MakeDownloadCurlJob(const Text& remote,const Text& temp){
 inline void payloadFile(const Text& path,ByteCount n){std::ofstream f(native(path),std::ios::binary|std::ios::trunc);for(ByteCount i=0;i<n;++i)f.put('x');assert(f.good());}
 inline std::vector<bool> RunDownloadJobs(const std::vector<DownloadCurlJob>& jobs){assert(activeDownload->downloadPhase==DownloadPhase::Transfer);assert(chmodCalls==0);++groups;std::vector<bool> results(jobs.size(),false);std::vector<Text> paths;for(auto& j:jobs)paths.push_back(j.tempPath);DownloadReceiptObserver monitor(&paths);bool timed=BeginCommandMeasurement("RETR test",nullptr,RateClock());for(size_t i=0;i<jobs.size();++i){if(DownloadCancelled())break;if(cancelAfter>=0&&transfers>=static_cast<unsigned>(cancelAfter)){CancelActiveDownload();break;}const auto& j=jobs[i];if(retryFirst&&transfers==0){payloadFile(j.tempPath,5);const std::vector<Text> one{j.tempPath};DownloadReceiptObserver failed(&one);failed.finish();}payloadFile(j.tempPath,remotePayload.at(j.url));++transfers;results[i]=true;monitor.completed(i);monitor.publish();}if(timed)EndCommandMeasurement(RateClock());monitor.finish();return results;}
 bool BuildDownloadPlan(const Text&,const Text&,const std::vector<SelectedEntry>&,DownloadPlan&);
-void LogDownloadModeComparison(const DownloadPlan::Entry&,bool);
+bool PrepareDownloadModes(const DownloadPlan&,std::vector<DownloadEntryState>&);
 bool CompareStagedFile(const DownloadPlan&,const Text&,size_t,const DownloadEntryState&);
 bool ComparePublishedSize(const DownloadPlan::Entry&);
 bool CompareLocalMode(const DownloadPlan::Entry&);
@@ -151,7 +157,7 @@ bool CompareDirectorySafe(const DownloadPlan&,const Text&,size_t);
 bool CompareDirectoryChildren(const DownloadPlan&,size_t,const std::vector<size_t>&);
 void PrepareDownloadTargets(const DownloadPlan&,const Text&,std::vector<DownloadEntryState>&);
 bool CommitDownloadedFile(const DownloadPlan::Entry&,DownloadEntryState&);
-bool CommitDownloadedMode(const DownloadPlan::Entry&);
+bool CommitDownloadedMode(const DownloadPlan::Entry&,const DownloadEntryState&);
 bool DiscardDownloadStage(DownloadEntryState&);
 void CleanupDownloadStages(std::vector<DownloadEntryState>&);
 enum class OperationRequest { Download, Upload, DeleteLocal, DeleteRemote,
@@ -184,7 +190,9 @@ bool BuildOperationTree(const Text&,const std::vector<TreeEntry>&,bool,bool,Oper
 // This dispatcher test uses the real UploadFile and simulated Upload stages.
 // The real destination snapshot and UploadGroup are covered by run_upload_test.
 inline bool ReadUploadSnapshot(const Text&,const Text&,const std::vector<TreeEntry>&,const OperationTreePlan&,std::map<Text,RemoteModeInfo>&,std::vector<PanelRow>* = nullptr){mutationEvents.push_back("uploadSnapshot");return true;}
-inline std::vector<bool> UploadGroup(const Text&,const Text&,const std::vector<TreeEntry>& entries,const OperationTreePlan&,std::map<Text,RemoteModeInfo>&){assert(activeDownload->rate.started&&activeDownload->overallKnown);++uploadDispatch;mutationEvents.push_back("upload");return std::vector<bool>(entries.size(),mutationOK);}
+struct UploadWork {};
+inline bool PrepareUploadModes(const Text&,const Text&,const std::vector<TreeEntry>&,const OperationTreePlan&,const std::map<Text,RemoteModeInfo>&,std::map<Text,UploadWork>&){return true;}
+inline std::vector<bool> UploadGroup(const Text&,const Text&,const std::vector<TreeEntry>& entries,const OperationTreePlan&,std::map<Text,RemoteModeInfo>&,const std::map<Text,UploadWork>&){assert(activeDownload->rate.started&&activeDownload->overallKnown);++uploadDispatch;mutationEvents.push_back("upload");return std::vector<bool>(entries.size(),mutationOK);}
 #ifndef FTP_REAL_DELETE_TEST
 inline bool ReadDeleteSnapshot(const Text& parent,const std::vector<SelectedEntry>& entries,OperationTreePlan& plan,std::vector<size_t>& indexes,std::vector<PanelRow>& panel){
     mutationEvents.push_back("verify");if(!selectionOK)return false;std::vector<TreeEntry> targets;

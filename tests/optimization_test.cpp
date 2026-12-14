@@ -66,7 +66,9 @@ Text FormatRateNumber(double value,int precision=2);
 static std::vector<std::pair<Text,Text>> logs;
 static void AddLog(const char* key,const Text& value){logs.emplace_back(key,value);}
 static Text lastLabel;
-static bool SetWindowText(HWND,const char* text){++paints;lastLabel=text;return true;}
+bool operationDiagnosticsEnabled=true;
+static std::vector<Text> paintedLabels;
+static bool SetWindowText(HWND,const char* text){++paints;lastLabel=text;paintedLabels.emplace_back(text);return true;}
 static void SendMessage(HWND,int,WPARAM,int){++barPaints;}
 #include "ProgressPaintTest.inc"
 static unsigned checks=0;
@@ -122,10 +124,29 @@ int main(){
  state.deleteLive.saved=0;state.saved=1;state.processed=state.processedFiles=1;UpdateDownloadProgress(true);CHECK(paints==p);
  state.rate.confirm(1,true,RateClock);UpdateDownloadProgress(true);CHECK(paints==p+1);p=paints;
  state.rate.finish(RateClock(),false);UpdateDownloadProgress(true);CHECK(paints==p+1);
+ // Quiet mode: no names/time repaint; counts change only when actual results arrive.
+ operationDiagnosticsEnabled=false;paintedLabels.clear();UpdateDownloadProgress(true);
+ CHECK(paintedLabels.size()==2);CHECK(paintedLabels[0]=="operation.progress_commands|0");
+ CHECK(paintedLabels[1].find(" s")==Text::npos);p=paints;
+ now+=1000;state.stage="hidden command";UpdateDownloadProgress(true);CHECK(paints==p);
+ state.completedCommands=3;UpdateDownloadProgress(true);CHECK(paints==p+1&&lastLabel=="operation.progress_commands|3");
+ p=paints;now+=1000;UpdateDownloadProgress(true);CHECK(paints==p);
+ operationDiagnosticsEnabled=true;paintedLabels.clear();UpdateDownloadProgress(true);
+ CHECK(paintedLabels.size()==2&&paintedLabels[0].find("hidden command")!=Text::npos&&paintedLabels[0].find(" s")!=Text::npos);
  const RateTime t{};TransferRate rate;rate.begin(300,true,t);rate.confirm(100,true,[&]{return t+std::chrono::milliseconds(100);});rate.confirm(200,true,[&]{return t+std::chrono::milliseconds(200);});rate.finish(t+std::chrono::milliseconds(300),true);
  CHECK(FinalMeasuredRate(rate,true)=="1000.000000 B/s");CHECK(IntervalRateLabel(rate.intervals.front(),true)=="1000.000000 B/s");CHECK(FinalMeasuredRate(rate,false)=="0.008000 Mb/s");
  state.rate=rate;CHECK(CurrentMeasuredRate(state).find("1000.000000 B/s")!=Text::npos);CHECK(CurrentMeasuredRate(state).find("operation.progress_confirmed_bytes|300|300")!=Text::npos);
  LogRateIntervals(rate,0,true,false);CHECK(logs.front().first=="log.delete_confirmed_interval");CHECK(logs.front().second.find("transfer.interval_values")!=Text::npos);CHECK(logs.front().second.find("1000.000000 B/s")!=Text::npos);CHECK(logs.front().second.find("0.100000")!=Text::npos);
+ // Quiet presentation must not format or store intervals; the rate model remains intact.
+ logs.clear(); const auto oldFormats=formats,oldConversions=conversions;
+ const auto oldIntervals=rate.intervals.size();
+ operationDiagnosticsEnabled=false;
+ for(bool del:{false,true}) for(bool recv:{false,true}) LogRateIntervals(rate,0,del,recv);
+ CHECK(logs.empty()&&formats==oldFormats&&conversions==oldConversions);
+ CHECK(rate.intervals.size()==oldIntervals&&FinalMeasuredRate(rate,true)=="1000.000000 B/s");
+ operationDiagnosticsEnabled=true;
+ LogRateIntervals(rate,0,false,true);CHECK(logs.size()==oldIntervals&&logs.front().first=="log.download_payload_interval");
+ logs.clear();LogRateIntervals(rate,0,false,false);CHECK(logs.size()==oldIntervals&&logs.front().first=="log.transfer_interval");
  CHECK(FormatMbps(0.002646138)=="0.002646 Mb/s");CHECK(FormatMbps(0.000482)=="0.000482 Mb/s");
  std::cout<<"Listing batching and unchanged progress rendering: "<<checks<<" checks PASS\n";
 }

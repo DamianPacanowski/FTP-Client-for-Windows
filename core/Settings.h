@@ -3,6 +3,8 @@
 
 Text AppDirectory();
 Text SettingsPath();
+void LoadDiagnosticSettings();
+bool SaveDiagnosticSettings(bool enabled);
 bool ParseSavedWindowPlacement(const Text& value, SavedWindowPlacement& saved);
 bool SaveMainWindowPlacement(HWND hwnd);
 bool RestoreMainWindowPlacement(HWND hwnd, bool& maximized);

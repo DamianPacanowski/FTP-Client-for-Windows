@@ -137,6 +137,8 @@ struct DownloadProgress
     CommandClock commandClock;
     DownloadPhase downloadPhase = DownloadPhase::None;
     size_t receivedFiles = 0;
+    // Presentation only: completed logical curl jobs, not transfer bytes or process count.
+    size_t completedCommands = 0;
     size_t comparedEntries = 0;
     bool cancelled = false, quit = false, batchDownloadAllowed = true, fastCwdAllowed = true;
     RateTime::duration listingDuration{}, retrDuration{}, finalizeDuration{};
@@ -241,13 +243,27 @@ struct ChmodEditState {
     std::vector<SelectedEntry> entries;
 };
 
+struct ModeDecision
+{
+    Text desired;
+    bool applyRemote = false;
+    bool writeLocal = false;
+};
+
 struct UploadWork
 {
     Text local, remote, localMode;
+    ModeDecision mode;
     RemoteModeInfo before;
     ByteCount sourceBytes = 0;
     bool sourceBytesKnown = false;
     bool ready = false;
+};
+
+struct UploadModeResult
+{
+    bool attempted = false;
+    bool acknowledged = false;
 };
 
 extern HWND hProfile, hSaveProfile, hDeleteProfile;
@@ -300,4 +316,5 @@ struct DownloadEntryState {
     DownloadEntryStatus status = DownloadEntryStatus::Pending;
     Text temp;
     bool existed = false;
+    ModeDecision mode;
 };

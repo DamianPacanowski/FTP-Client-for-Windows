@@ -42,6 +42,7 @@
 			<Add library="comctl32" />
 			<Add library="comdlg32" />
 			<Add library="wininet" />
+			<Add library="gdiplus" />
 		</Linker>
 		<Unit filename="main.cpp" />
 		<Unit filename="core/AppState.h" />
@@ -74,6 +75,14 @@
 		<Unit filename="core/OperationModule.h" />
 		<Unit filename="operations/UploadModule.cpp" />
 		<Unit filename="operations/UploadModule.h" />
+		<Unit filename="ui/Theme.cpp">
+			<Option compilerVar="CPP" />
+			<Option compile="1" />
+			<Option link="1" />
+			<Option target="Debug" />
+			<Option target="Release" />
+		</Unit>
+		<Unit filename="ui/Theme.h" />
 		<Unit filename="ui/Display.cpp" />
 		<Unit filename="ui/Display.h" />
 		<Unit filename="ui/Interface.cpp" />

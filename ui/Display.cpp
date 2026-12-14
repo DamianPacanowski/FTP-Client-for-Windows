@@ -82,6 +82,7 @@ Text IntervalRateLabel(const RateInterval& a, bool deletion)
 void LogRateIntervals(const TransferRate& r, size_t previous, bool deletion, bool received)
 {
     FTP_TRACE();
+    if (!OperationDiagnosticsEnabled()) return;
     for (size_t i = previous; i < r.intervals.size(); ++i)
     {
         const auto& a = r.intervals[i];
@@ -130,29 +131,40 @@ void UpdateDownloadProgress(bool force)
     ULONGLONG now = GetTickCount64();
     if (!force && now - p.lastPaint < 250) return;
     p.lastPaint = now;
-    const RateTime measuredNow = RateClock();
-    const ByteCount stageUs = ElapsedMicroseconds(measuredNow - p.stageStarted);
-    const ByteCount totalUs = ElapsedMicroseconds(measuredNow - p.started);
+    const bool detailed = OperationDiagnosticsEnabled();
+    const RateTime measuredNow = detailed ? RateClock() : RateTime{};
+    const ByteCount stageUs = detailed ? ElapsedMicroseconds(measuredNow - p.stageStarted) : 0;
+    const ByteCount totalUs = detailed ? ElapsedMicroseconds(measuredNow - p.started) : 0;
     const size_t liveSaved = p.kind == OperationKind::Delete ? p.deleteLive.saved : 0;
     const size_t liveFailed = p.kind == OperationKind::Delete ? p.deleteLive.failed : 0;
     const size_t liveDone = liveSaved + liveFailed;
     const size_t shownProcessed = p.processed + liveDone;
-    if (p.status && (!p.cancelled || p.downloadPhase == DownloadPhase::Compare || p.downloadPhase == DownloadPhase::Done) &&
-        p.statusPaint.changed({stageUs, static_cast<ByteCount>(p.kind)}, p.stage))
+    if (p.status && (!p.cancelled || p.downloadPhase == DownloadPhase::Compare || p.downloadPhase == DownloadPhase::Done))
     {
-        Text label = p.stage.empty() ? Text(Tr(p.kind == OperationKind::Download ? "download.progress_wait" : "operation.progress_wait")) :
-            Format("download.progress_stage", {p.stage});
-        label += _T("\r\n") + FromBytes(DurationSeconds(stageUs)) + _T(" s");
-        SetWindowText(p.status, label.c_str());
+        if (detailed)
+        {
+            if (p.statusPaint.changed({1, stageUs, static_cast<ByteCount>(p.kind)}, p.stage))
+            {
+                Text label = p.stage.empty() ? Text(Tr(p.kind == OperationKind::Download ? "download.progress_wait" : "operation.progress_wait")) :
+                    Format("download.progress_stage", {p.stage});
+                label += _T("\r\n") + FromBytes(DurationSeconds(stageUs)) + _T(" s");
+                SetWindowText(p.status, label.c_str());
+            }
+        }
+        else if (p.statusPaint.changed({0, static_cast<ByteCount>(p.completedCommands)}))
+        {
+            Text label = Format("operation.progress_commands", {FromBytes(std::to_string(p.completedCommands))});
+            SetWindowText(p.status, label.c_str());
+        }
     }
     const bool receiving = p.kind == OperationKind::Download && p.downloadPhase == DownloadPhase::Transfer;
     if (p.counts && p.countsPaint.changed({static_cast<ByteCount>(p.kind), receiving,
-        (receiving ? p.receivedFiles : p.saved) + liveSaved, p.failed + liveFailed, p.skipped, totalUs}))
+        (receiving ? p.receivedFiles : p.saved) + liveSaved, p.failed + liveFailed, p.skipped, detailed, totalUs}))
     {
         Text counts = Format(p.kind == OperationKind::Upload ? "upload.progress_counts" :
             p.kind == OperationKind::Delete ? "delete.progress_counts" : receiving ? "download.progress_received_files" : "download.progress_counts", {FromBytes(std::to_string((receiving ? p.receivedFiles : p.saved) + liveSaved)),
             FromBytes(std::to_string(p.failed + liveFailed)), FromBytes(std::to_string(p.skipped))});
-        counts += _T("\r\n") + FromBytes(DurationSeconds(totalUs)) + _T(" s");
+        if (detailed) counts += _T("\r\n") + FromBytes(DurationSeconds(totalUs)) + _T(" s");
         SetWindowText(p.counts, counts.c_str());
     }
     const bool comparing = p.kind == OperationKind::Download && (p.downloadPhase == DownloadPhase::Compare || p.downloadPhase == DownloadPhase::Done);
@@ -193,10 +205,14 @@ void SetDownloadStage(const Text& stage)
 {
     FTP_TRACE();
     if (!activeDownload) return;
-    activeDownload->stage = stage;
-    activeDownload->stageStarted = RateClock();
-    UpdateDownloadProgress(true);
-    AddLog("log.operation_stage", stage);
+    if (OperationCommandLogEnabled())
+    {
+        activeDownload->stage = stage;
+        activeDownload->stageStarted = RateClock();
+        UpdateDownloadProgress(true);
+        AddLog("log.operation_stage", stage);
+    }
+    else UpdateDownloadProgress();
 }
 
 void RenderPanelRows(HWND list, const std::vector<PanelRow>& rows, std::vector<DisplayData>& model)

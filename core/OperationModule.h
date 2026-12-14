@@ -10,6 +10,8 @@ public:
     OperationTraceScope(const OperationTraceScope&) = delete;
     OperationTraceScope& operator=(const OperationTraceScope&) = delete;
 private:
+    void Finish() noexcept;
+    friend void SetOperationDiagnosticsEnabled(bool) noexcept;
     const char* file_;
     const char* function_;
     OperationTraceScope* parent_ = nullptr;
@@ -17,18 +19,44 @@ private:
     long long started_ = 0;
     friend void OperationTraceValue(const char*, std::uint64_t) noexcept;
 };
+extern bool operationDiagnosticsEnabled;
+inline bool OperationDiagnosticsEnabled() noexcept { return operationDiagnosticsEnabled; }
+void SetOperationDiagnosticsEnabled(bool enabled) noexcept;
 void OperationTraceValue(const char* label, std::uint64_t value) noexcept;
 inline bool OperationTraceResult(bool value) noexcept
 {
-    OperationTraceValue("result", value ? 1 : 0);
+    if (OperationDiagnosticsEnabled()) OperationTraceValue("result", value ? 1 : 0);
     return value;
 }
+
+// A preparation indicator owns no transfer state; it only controls the log view.
+#if (defined(_WIN32) && !defined(FTP_PORTABLE_TEST)) || defined(FTP_LOG_TEST)
+class OperationPreparingScope {
+public:
+    OperationPreparingScope() noexcept;
+    ~OperationPreparingScope() noexcept;
+    void Finish() noexcept;
+    OperationPreparingScope(const OperationPreparingScope&) = delete;
+    OperationPreparingScope& operator=(const OperationPreparingScope&) = delete;
+private:
+    bool owns_ = false;
+};
+#define FTP_DETAIL_LOG(...) do { if (OperationDiagnosticsEnabled()) AddLog(__VA_ARGS__); } while (false)
+#else
+// The pipeline fixtures keep their original message assertions.
+class OperationPreparingScope {
+public:
+    OperationPreparingScope() noexcept {}
+    void Finish() noexcept {}
+};
+#define FTP_DETAIL_LOG(...) AddLog(__VA_ARGS__)
+#endif
 
 #if (defined(_WIN32) && !defined(FTP_PORTABLE_TEST)) || defined(FTP_LOG_TEST)
 #define FTP_TRACE() OperationTraceScope operationTraceScope(__FILE__, __func__)
 #define FTP_TRACE_NAMED(name) OperationTraceScope operationTraceScope(__FILE__, name)
-#define FTP_TRACE_IF(condition) OperationTraceScope operationTraceScope(__FILE__, __func__, (condition))
-#define FTP_TRACE_VALUE(label, value) OperationTraceValue(label, static_cast<std::uint64_t>(value))
+#define FTP_TRACE_IF(condition) OperationTraceScope operationTraceScope(__FILE__, __func__, OperationDiagnosticsEnabled() && (condition))
+#define FTP_TRACE_VALUE(label, value) do { if (OperationDiagnosticsEnabled()) OperationTraceValue(label, static_cast<std::uint64_t>(value)); } while (false)
 #define FTP_TRACE_RESULT(value) OperationTraceResult(value)
 #else
 // Pure calculation and pipeline tests can run without a Windows console.
@@ -49,6 +77,7 @@ inline bool OperationTraceResult(bool value) noexcept
 
 // The sole gateway to the existing operations console.
 void AddLog(const char* key, const std::basic_string<TCHAR>& value = std::basic_string<TCHAR>()) noexcept;
+bool OperationCommandLogEnabled() noexcept;
 void NoteLogViewportInput() noexcept;
 void RenderLog() noexcept; // rebuild after a language change
 void FlushOperationLog(bool force = false) noexcept; // append only new records

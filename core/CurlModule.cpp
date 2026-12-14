@@ -209,7 +209,7 @@ bool RunSystemCurl(const std::basic_string<TCHAR>& args, std::string& output,
     FTP_TRACE_VALUE("receipt_paths", receiptPaths ? receiptPaths->size() : 0);
     FTP_TRACE_VALUE("cancel_read_only", cancelReadOnly);
     if (resultCode) *resultCode = 1; // No process result on early failure.
-    const bool timingTransfer = TransferTimingKind(stage) != 0;
+    const bool timingTransfer = OperationDiagnosticsEnabled() && TransferTimingKind(stage) != 0;
     if (timingTransfer && !liveStages && !diagnosticOutput) SupportsCurlBatchStatus();
     const bool timingEnabled = timingTransfer && !diagnosticOutput && curlVersion.atLeast(7, 75);
     const bool timingPosttransfer = timingEnabled && curlVersion.atLeast(8, 10);
@@ -233,6 +233,7 @@ bool RunSystemCurl(const std::basic_string<TCHAR>& args, std::string& output,
         UpdateDownloadProgress(true);
     };
     size_t liveLineStart = 0;
+    std::vector<bool> countedStages(activeDownload && liveStages ? liveStages->size() : 0, false);
     auto reportLive = [&]() { FTP_TRACE_NAMED("RunSystemCurl::reportLive");
         if (!activeDownload || !liveStages) return;
         size_t end;
@@ -251,13 +252,19 @@ bool RunSystemCurl(const std::basic_string<TCHAR>& args, std::string& output,
                 code.empty() || code.size() > 3 || code.find_first_not_of("0123456789") != std::string::npos) continue;
             size_t i = static_cast<size_t>(std::strtoul(id.c_str(), NULL, 10));
             if (i >= liveStages->size()) continue;
+            if (i < countedStages.size() && !countedStages[i])
+            {
+                countedStages[i] = true;
+                ++activeDownload->completedCommands;
+            }
             if (receiptPaths) receipt.completed(i);
             if (deleteMeter)
             {
                 ObserveDeleteMarker(deleteCodes, i, static_cast<int>(std::strtoul(code.c_str(), NULL, 10)));
                 publishDelete(deleteCodes, false);
             }
-            AddLog(IsSftpSession() ? "log.sftp_operation_result" : "log.operation_result", (*liveStages)[i] + _T(" | curl: ") + FromBytes(code));
+            if (code != "0" || OperationCommandLogEnabled())
+                AddLog(IsSftpSession() ? "log.sftp_operation_result" : "log.operation_result", (*liveStages)[i] + _T(" | curl: ") + FromBytes(code));
             if (i + 1 < liveStages->size()) SetDownloadStage((*liveStages)[i+1]);
         }
         if (receiptPaths) receipt.publish();
@@ -317,7 +324,7 @@ bool RunSystemCurl(const std::basic_string<TCHAR>& args, std::string& output,
         si.hStdError = hDiagWrite;
     }
     Text cmdLine = QuoteArg(curlPath) + _T(" -q -s -S --globoff ") +
-        (diagnosticOutput ? _T("--verbose ") : _T("")) + args;
+        (diagnosticOutput && OperationDiagnosticsEnabled() ? _T("--verbose ") : _T("")) + args;
     // Batch format is already embedded by the builders. A single STOR/RETR has no write-out.
     if (timingEnabled && !liveStages)
         cmdLine += _T(" --write-out ") + QuoteArg(TransferTimingMarker(_T("0"), timingPosttransfer));
@@ -446,6 +453,7 @@ bool RunSystemCurl(const std::basic_string<TCHAR>& args, std::string& output,
 
     if (activeDownload)
     {
+        if (!stage.empty() && !liveStages && !cancelled) ++activeDownload->completedCommands;
         const auto elapsed = RateClock() - callStart;
         if (stage.compare(0, 5, _T("RETR ")) == 0)
         { ++activeDownload->retrProcesses; activeDownload->retrDuration += elapsed; }
@@ -459,7 +467,8 @@ bool RunSystemCurl(const std::basic_string<TCHAR>& args, std::string& output,
     // Run after the execution clock and existing receipt/status handling are complete.
     // Do not feed these fields to Measurement, nor alter the result code.
     if (timingTransfer) LogCurlTransferDiagnostics(output, stage, liveStages, timingEnabled, timingPosttransfer, exitCode);
-    if (activeDownload && !stage.empty() && !liveStages && !cancelled)
+    if (activeDownload && !stage.empty() && !liveStages && !cancelled &&
+        (exitCode != 0 || OperationCommandLogEnabled()))
         AddLog(IsSftpSession() ? "log.sftp_operation_result" : "log.operation_result", stage + _T(" | curl: ") + FromBytes(std::to_string(exitCode)));
     FTP_TRACE_VALUE("curl_exit_code", exitCode);
     FTP_TRACE_VALUE("response_bytes", output.size());
@@ -514,7 +523,7 @@ Text BatchSegment(const CurlJob& job, size_t index)
     FTP_TRACE();
     Text marker = _T("%{stderr}\\n");
     marker += _T("FTPCLIENT_STATUS_") + FromBytes(std::to_string(index)) + _T(":%{exitcode}\\n");
-    if (TransferTimingKind(job.stage) && curlVersion.atLeast(7, 75))
+    if (OperationDiagnosticsEnabled() && TransferTimingKind(job.stage) && curlVersion.atLeast(7, 75))
         marker += TransferTimingMarker(FromBytes(std::to_string(index)), curlVersion.atLeast(8, 10));
     return _T("--globoff --write-out ") + QuoteArg(marker) + _T(" ") + job.args;
 }
@@ -608,7 +617,7 @@ Text DownloadBatchPrefix(const Text& options)
 {
     FTP_TRACE();
     Text marker = _T("%{stderr}\\nFTPCLIENT_STATUS_%{urlnum}:%{exitcode}\\n");
-    if (curlVersion.atLeast(7, 75)) marker += TransferTimingMarker(_T("%{urlnum}"), curlVersion.atLeast(8, 10));
+    if (OperationDiagnosticsEnabled() && curlVersion.atLeast(7, 75)) marker += TransferTimingMarker(_T("%{urlnum}"), curlVersion.atLeast(8, 10));
     return (options.compare(0, 13, _T("--proto =sftp")) == 0 ? Text(_T("--fail-early --write-out ")) : Text(_T("--fail-early --ftp-method singlecwd --write-out "))) + QuoteArg(marker) + _T(" ") + options;
 }
 
@@ -723,20 +732,44 @@ std::vector<bool> RunDownloadJobs(const std::vector<DownloadCurlJob>& jobs)
     return results;
 }
 
-bool RemoteCommand(const TCHAR* verb, const Text& path)
+// BEGIN REMOTE MUTATION JOB
+CurlJob RemoteMutationJob(const TCHAR* verb, const Text& path)
 {
     FTP_TRACE();
-    if (path.size() <= 1 || path[0] != _T('/')) return FTP_TRACE_RESULT((false));
-    std::string output;
+    if (path.size() <= 1 || path[0] != _T('/')) return {};
     if (IsSftpSession())
     {
         const Text command = SftpMutation(verb, path);
-        if (command.empty()) return FTP_TRACE_RESULT((false));
-        return FTP_TRACE_RESULT((RunSystemCurl(_T("--head -o NUL -Q ") + QuoteArg(command) + _T(" ") + BuildCurlAuthAndUrl(_T("/")),
-                                               output, Text(verb) + path, true, 135000)));
+        if (command.empty()) return {};
+        return {_T("--head -o NUL -Q ") + QuoteArg(command) + _T(" ") + BuildCurlAuthAndUrl(_T("/")), Text(verb) + path, 135000};
     }
-    // A control-channel command must not trigger an unrelated directory transfer.
-    return FTP_TRACE_RESULT((RunSystemCurl(_T("--head -Q ") + QuoteArg(Text(verb) + path.substr(1)) + _T(" ") + BuildCurlAuthAndUrl(_T("/")),
-                         output, Text(verb) + path, true, 135000)));
+    return {_T("--head -Q ") + QuoteArg(Text(verb) + path.substr(1)) + _T(" ") + BuildCurlAuthAndUrl(_T("/")), Text(verb) + path, 135000};
 }
 
+CurlJob RemoteModeJob(const Text& path, const Text& mode)
+{
+    FTP_TRACE();
+    // Mode has already been decided by CompareModule. Validate wire syntax only.
+    if ((mode.size() != 3 && mode.size() != 4) || mode.find_first_not_of(_T("01234567")) != Text::npos) return {};
+    const Text verb = _T("SITE CHMOD ") + mode + _T(" ");
+    return RemoteMutationJob(verb.c_str(), path);
+}
+// END REMOTE MUTATION JOB
+
+bool RemoteCommand(const TCHAR* verb, const Text& path)
+{
+    FTP_TRACE();
+    auto job = RemoteMutationJob(verb, path);
+    if (job.args.empty()) return FTP_TRACE_RESULT(false);
+    std::string output;
+    return FTP_TRACE_RESULT(RunSystemCurl(job.args, output, job.stage, true, job.watchdogMs));
+}
+
+std::vector<bool> ApplyRemoteModes(const std::vector<std::pair<Text, Text>>& changes)
+{
+    FTP_TRACE();
+    std::vector<CurlJob> jobs;
+    jobs.reserve(changes.size());
+    for (const auto& change : changes) jobs.push_back(RemoteModeJob(change.first, change.second));
+    return RunCurlJobs(jobs);
+}

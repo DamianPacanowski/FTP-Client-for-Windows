@@ -8,6 +8,7 @@ LanguageMap activeLanguage;
 const LanguageMap* activeLanguageView = nullptr;
 
 // BEGIN LOG STORAGE
+bool operationDiagnosticsEnabled = false;
 std::vector<LogEntry> logEntries;
 bool deferLogRendering = false, logDirty = false;
 bool logRebuildPending = false, logMenuActive = false;

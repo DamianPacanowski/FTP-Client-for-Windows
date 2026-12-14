@@ -89,7 +89,7 @@ bool CommitDownloadedFile(const DownloadPlan::Entry& entry, DownloadEntryState& 
     FTP_TRACE();
     // Set CHMOD on the staged object before publishing it. A failure leaves
     // the old destination untouched. The ADS is not an NTFS ACL.
-    if (!WriteLocalMode(state.temp, entry.mode))
+    if (!state.mode.writeLocal || !WriteLocalMode(state.temp, state.mode.desired))
     { AddLog("log.chmod_local_failed", entry.local); return FTP_TRACE_RESULT((false)); }
     if (!MoveFileEx(state.temp.c_str(), entry.local.c_str(), state.existed ? MOVEFILE_REPLACE_EXISTING : 0))
     { AddLog("log.move_failed", entry.local); return FTP_TRACE_RESULT((false)); }
@@ -97,10 +97,12 @@ bool CommitDownloadedFile(const DownloadPlan::Entry& entry, DownloadEntryState& 
     return FTP_TRACE_RESULT((true));
 }
 
-bool CommitDownloadedMode(const DownloadPlan::Entry& entry)
+bool CommitDownloadedMode(const DownloadPlan::Entry& entry, const DownloadEntryState& state)
 {
     FTP_TRACE();
-    return FTP_TRACE_RESULT((SyncLocalMode(entry.local, entry.mode)));
+    // Verify a predetermined no-change result locally, do not recalculate it.
+    if (!state.mode.writeLocal) return FTP_TRACE_RESULT(ReadLocalMode(entry.local) == state.mode.desired);
+    return FTP_TRACE_RESULT(SyncLocalMode(entry.local, state.mode.desired));
 }
 
 bool DiscardDownloadStage(DownloadEntryState& state)
@@ -118,3 +120,34 @@ void CleanupDownloadStages(std::vector<DownloadEntryState>& states)
     // Best-effort cleanup at scope exit, as in the previous release.
     for (auto& state : states) if (!state.temp.empty()) DeleteFile(state.temp.c_str());
 }
+
+// BEGIN LOCAL MODE COMMIT IO
+bool WriteLocalMode(const Text& path, const Text& requested)
+{
+    FTP_TRACE();
+    Text mode = NormalizeMode(requested);
+    DWORD attrs = GetFileAttributes(path.c_str());
+    if (mode.empty() || attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return FTP_TRACE_RESULT((false));
+    if (ReadLocalMode(path) == mode) return FTP_TRACE_RESULT((true));
+    HANDLE stream = CreateFile(LocalModeStream(path).c_str(), GENERIC_WRITE,
+        FILE_SHARE_READ, NULL, OPEN_ALWAYS,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (stream == INVALID_HANDLE_VALUE) return FTP_TRACE_RESULT((false));
+    std::string bytes = ToUtf8(mode);
+    DWORD count = 0;
+    bool ok = WriteFile(stream, bytes.data(), static_cast<DWORD>(bytes.size()), &count, NULL) &&
+        count == bytes.size() && SetEndOfFile(stream) && FlushFileBuffers(stream);
+    CloseHandle(stream);
+    return FTP_TRACE_RESULT((ok && ReadLocalMode(path) == mode));
+}
+
+bool SyncLocalMode(const Text& local, const Text& mode)
+{
+    FTP_TRACE();
+    if (ReadLocalMode(local) == mode && !mode.empty())
+    { if (activeDownload) FTP_DETAIL_LOG("log.chmod_unchanged", local + _T(" = ") + mode); return FTP_TRACE_RESULT((true)); }
+    if (!WriteLocalMode(local, mode)) { AddLog("log.chmod_local_failed", local); return FTP_TRACE_RESULT((false)); }
+    FTP_DETAIL_LOG("log.chmod_synced", local + _T(" = ") + mode);
+    return FTP_TRACE_RESULT((true));
+}
+

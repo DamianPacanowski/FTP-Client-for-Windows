@@ -44,7 +44,7 @@ static long SendMessage(HWND,int code,WPARAM a,LPARAM b){
     if(code==EM_SETSEL){++moves;selStart=static_cast<DWORD>(a);selEnd=static_cast<DWORD>(b);}
     if(code==EM_SCROLLCARET){++moves;scrollState.nPos=90;}
     if(code==EM_SETREADONLY)readOnly=a!=0;
-    if(code==EM_REPLACESEL){++appends;if(!readOnly&&!rejectAppend)console+=reinterpret_cast<const char*>(b);}
+    if(code==EM_REPLACESEL){++appends;if(!readOnly&&!rejectAppend)console.replace((std::min)(size_t(selStart),console.size()),(std::min)(size_t(selEnd-selStart),console.size()-(std::min)(size_t(selStart),console.size())),reinterpret_cast<const char*>(b));}
     lastError=97;return 0;
 }
 static Text FromBytes(const std::string& x){FTP_TRACE();return x;}
@@ -77,6 +77,19 @@ using LPTSTR=char*;
 static int startupFailure=0, loopExit=0, forwardedShow=0;
 static HINSTANCE forwardedInstance=nullptr;
 static std::vector<std::string> startupCalls;
+static unsigned storedDiagnosticSetting=1;
+static bool settingsWriteOK=true;
+static std::string SettingsPath(){return "settings.ini";}
+static unsigned GetPrivateProfileInt(const char* section,const char* key,int fallback,const char* path){
+    assert(std::string(section)=="Diagnostics"&&std::string(key)=="Enabled"&&std::string(path)=="settings.ini");
+    return storedDiagnosticSetting==99?static_cast<unsigned>(fallback):storedDiagnosticSetting;
+}
+static bool WritePrivateProfileString(const char* section,const char* key,const char* value,const char* path){
+    assert(std::string(section)=="Diagnostics"&&std::string(key)=="Enabled"&&std::string(path)=="settings.ini");
+    if (!settingsWriteOK) return false;
+    storedDiagnosticSetting=std::string(value)=="1"?1:0; return true;
+}
+#include "DiagnosticSettingsTest.inc"
 static bool InitLanguages(){FTP_TRACE();startupCalls.push_back("settings");return startupFailure!=1;}
 static void ShowStartupLanguageError(){FTP_TRACE();startupCalls.push_back("language_error");}
 static bool RegisterMainWindow(HINSTANCE instance){FTP_TRACE();forwardedInstance=instance;startupCalls.push_back("register");return startupFailure!=2;}
@@ -98,6 +111,8 @@ static void disabled(){FTP_TRACE_IF(false);}
 #include "AdditionalScopesTest.inc"
 #line 98 "operation_log_test.cpp"
 int main(){
+    CHECK(!OperationDiagnosticsEnabled());
+    SetOperationDiagnosticsEnabled(true);
     logViewportReady=true;
     lastError=42;errno=EDOM;
     outer();disabled();
@@ -303,5 +318,100 @@ int main(){
     std::cout<<"Application lifecycle: "<<lifecycleChecks<<" checks PASS (6 scenarios)\n";
     std::cout<<"Menu guard regression: "<<guardChecks<<" checks PASS\n";
     std::cout<<"Seven additional active trace scopes: "<<checks-beforeScopeChecks<<" checks PASS\n";
+    const unsigned beforeSwitchChecks=checks;
+    const size_t initialOff=logEntries.size();
+    CHECK(SaveDiagnosticSettings(false)&&storedDiagnosticSetting==0);
+    int evaluation=0;
+    bool functionalResults=true;
+    for(int i=0;i<10000;++i) {
+        FTP_TRACE();
+        FTP_TRACE_VALUE("expensive", ++evaluation);
+        { FTP_TRACE_IF(++evaluation); }
+        functionalResults=FTP_TRACE_RESULT(++evaluation>0)&&functionalResults;
+    }
+    CHECK(functionalResults&&evaluation==10000&&logEntries.size()==initialOff&&currentLogCall==nullptr);
+    OperationTraceValue("direct",1); outer();
+    CHECK(logEntries.size()==initialOff);
+    AddLog("normal.message","off");
+    CHECK(logEntries.size()==initialOff+1&&logEntries.back().kind==LogEventKind::Message);
+    const size_t beforePreparing = logEntries.size();
+    focus=nullptr; capture=nullptr; logMenuActive=false; logUserScrolled=false;
+    logViewportReady=true; validWindow=true; deferLogRendering=false;
+    FlushOperationLog(true);
+    const Text prefix = console;
+    CHECK(!OperationCommandLogEnabled());
+    int detailEvaluations=0;
+    FTP_DETAIL_LOG("log.chmod_compare", std::to_string(++detailEvaluations));
+    CHECK(detailEvaluations==0 && logEntries.size()==beforePreparing);
+    {
+        OperationPreparingScope preparing;
+        CHECK(console==prefix+"log.preparing|.\r\n");
+        tick+=1000; FlushOperationLog(true);
+        CHECK(console==prefix+"log.preparing|..\r\n");
+        tick+=1000; FlushOperationLog(true);
+        CHECK(console==prefix+"log.preparing|...\r\n");
+        tick+=1000; FlushOperationLog(true);
+        CHECK(console==prefix+"log.preparing|.\r\n" && logEntries.size()==beforePreparing);
+        { OperationPreparingScope nested; }
+        CHECK(preparingActive);
+        focus=hLog; const auto frozen=console; tick+=1000; FlushOperationLog(true);
+        CHECK(console==frozen);
+        focus=nullptr; FlushOperationLog(true);
+        CHECK(console==prefix+"log.preparing|..\r\n");
+        AddLog("listing.error","preserved");
+        CHECK(console==prefix+"listing.error|preserved\r\nlog.preparing|..\r\n");
+        preparing.Finish();
+        CHECK(console==prefix+"listing.error|preserved\r\nlog.preparing|...\r\n");
+        CHECK(!preparingActive && renderedPreparingChars==0);
+    }
+    CHECK(logEntries.size()==beforePreparing+2);
+    SetOperationDiagnosticsEnabled(true);
+    CHECK(OperationCommandLogEnabled());
+    { OperationPreparingScope preparing; CHECK(!preparingActive); }
+    FTP_DETAIL_LOG("log.chmod_compare", std::to_string(++detailEvaluations));
+    CHECK(detailEvaluations==1);
+    SetOperationDiagnosticsEnabled(false);
+    const auto beforeDisabledExport=created;
+    fileExists=false; choose=true; writeOK=true; flushOK=true; closeOK=true; reported=false;
+    const auto beforeOffExportRecords=logEntries.size();
+    std::string expectedOffExport;
+    CHECK(WriteLogSnapshot([&](const std::string& bytes){expectedOffExport+=bytes;return true;}));
+    ExportOperationLog(nullptr);
+    CHECK(created==beforeDisabledExport+1 && reported && reportOK && fileExists);
+    CHECK(fileBytes==expectedOffExport && fileBytes.find("normal.message|off")!=std::string::npos);
+    CHECK(logEntries.size()==beforeOffExportRecords && !OperationDiagnosticsEnabled());
+    activeDownload=reinterpret_cast<void*>(1);
+    ExportOperationLog(nullptr);CHECK(created==beforeDisabledExport+1);
+    activeDownload=nullptr;
+    settingsWriteOK=false;
+    CHECK(!SaveDiagnosticSettings(true)&&!OperationDiagnosticsEnabled()&&storedDiagnosticSetting==0);
+    settingsWriteOK=true;
+    CHECK(SaveDiagnosticSettings(true)&&storedDiagnosticSetting==1);
+    const size_t boundary=logEntries.size();
+    {
+        FTP_TRACE_NAMED("switch_outer");
+        {
+            FTP_TRACE_NAMED("switch_inner");
+            CHECK(SaveDiagnosticSettings(false)&&storedDiagnosticSetting==0);
+            CHECK(currentLogCall==nullptr&&logEntries.size()==boundary+6);
+            CHECK(std::string(logEntries[boundary+2].detail)=="diagnostics_scope_truncated");
+            CHECK(logEntries[boundary+3].id==logEntries[boundary+1].id);
+            CHECK(logEntries[boundary+5].id==logEntries[boundary].id);
+            outer(); CHECK(logEntries.size()==boundary+6);
+            CHECK(SaveDiagnosticSettings(true)); outer();
+            CHECK(logEntries.size()==boundary+12&&logEntries[boundary+6].parentId==0);
+        }
+    }
+    CHECK(logEntries.size()==boundary+12&&currentLogCall==nullptr);
+    CHECK(SaveDiagnosticSettings(false));
+    startupFailure=0;loopExit=0;startupCalls.clear();
+    const auto startOff=logEntries.size();
+    CHECK(WinMain(reinterpret_cast<HINSTANCE>(7),nullptr,nullptr,5)==0);
+    CHECK(!OperationDiagnosticsEnabled()&&logEntries.size()==startOff&&currentLogCall==nullptr);
+    CHECK(startupCalls==std::vector<std::string>({"settings","register","create","show","loop","release"}));
+    storedDiagnosticSetting=99; LoadDiagnosticSettings(); CHECK(!OperationDiagnosticsEnabled());
+    storedDiagnosticSetting=7; LoadDiagnosticSettings(); CHECK(!OperationDiagnosticsEnabled());
+    storedDiagnosticSetting=1; LoadDiagnosticSettings(); CHECK(OperationDiagnosticsEnabled());
+    std::cout<<"Diagnostics toggle: "<<checks-beforeSwitchChecks<<" checks PASS (10,000 disabled scopes)\n";
     std::cout<<"Central operation log: "<<loggerChecks<<" checks PASS (60,000 trace records batched)\n";
 }

@@ -27,6 +27,14 @@ bool ReadInitialListingWithTrace(const Text& dirPath, std::string& rawOutput, DW
         return FTP_TRACE_RESULT((ok));
     }
     std::string trace;
+    if (!OperationDiagnosticsEnabled()) {
+        // Preserve the initial LIST stdout/stderr separation, without verbose
+        // tracing, credential collection, formatting or trace retention.
+        const bool ok = RunSystemCurl(BuildCurlAuthAndUrl(dirPath), rawOutput, _T("LIST ") + dirPath,
+                                       false, 135000, nullptr, &code, &trace);
+        if (!ok) LogCurlFailure(_T("LIST ") + dirPath, code);
+        return ok;
+    }
     const bool classic = forceClassicPassive;
     TCHAR user[128] = {}, pass[128] = {};
     GetWindowText(hLogin, user, 128);

@@ -18,11 +18,13 @@ with tempfile.TemporaryDirectory(prefix='ftp-model-test-') as tmp:
     for name in ['operations/DownloadModule.cpp','core/OperationModule.cpp','core/CompareModule.cpp','core/CommitModule.cpp','core/Listing.cpp','core/Measurement.cpp']:
         text=(root/name).read_text(encoding='utf-8')
         if name.endswith('Listing.cpp'):
-            text=text[text.index('namespace {\n// Listing owns traversal'):text.index('// BEGIN INDEXED MODE LOOKUP')]+text[text.index('namespace {\n// This pass is complete'):len(text)]
+            text=text[text.index('namespace {\n// Listing owns traversal'):text.index('// BEGIN INDEXED MODE LOOKUP')]+text[text.index('namespace {\n// This pass is complete'):text.index('// BEGIN LOCAL MODE IO')]
         elif name.endswith('DownloadModule.cpp'):
             text=text.split('// BEGIN REMOTE LISTING TRANSPORT',1)[0].split('\n',1)[1]
         elif name.endswith('CompareModule.cpp'):
-            text=text.split('\n',1)[1]
+            text=text.split('\n',1)[1]; a=text.index('// BEGIN UPLOAD MODE PREPARATION'); b=text.index('// END UPLOAD MODE PREPARATION'); text=text[:a]+text[b:]
+        elif name.endswith('CommitModule.cpp'):
+            text=text.split('\n',1)[1].split('// BEGIN LOCAL MODE COMMIT IO',1)[0]
         elif name.endswith('OperationModule.cpp'):
             text=text.split('// END APPLICATION LIFECYCLE',1)[1]
             # Existing pipeline uses mutation test doubles, not real deletion.
@@ -33,7 +35,18 @@ with tempfile.TemporaryDirectory(prefix='ftp-model-test-') as tmp:
         else:
             text=text.split('\n',1)[1]
         file=temp/Path(name).name
-        file.write_text('#include "DownloadTestAdapter.h"\n'+text,encoding='utf-8')
+        adapter = '#include "DownloadTestAdapter.h"\n'
+        if name.endswith('OperationModule.cpp'):
+            adapter += """
+class TestPreparingScope {
+    bool active = !OperationDiagnosticsEnabled();
+public:
+    ~TestPreparingScope() { Finish(); }
+    void Finish() { if (active) { active=false; AddLog("log.preparing", "..."); } }
+};
+#define OperationPreparingScope TestPreparingScope
+"""
+        file.write_text(adapter+text,encoding='utf-8')
         sources.append(str(file))
     exe=temp/('pipeline_test.exe' if os.name=='nt' else 'pipeline_test')
     subprocess.run([cc,*flags,'-I',str(root/'tests'),'-I',str(root/'core'),str(root/'core/RateModel.cpp'),*sources,str(root/'tests/download_pipeline_test.cpp'),'-o',str(exe)],check=True)

@@ -8,7 +8,7 @@ root=Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory(prefix='ftp-upload-test-') as tmp:
     temp=Path(tmp)
     app=(root/'core/AppState.h').read_text()
-    types=app[app.index("enum FileKind"):app.index("struct FtpProfile")]+app[app.index('struct SelectedEntry'):app.index('// The editor is a native EDIT')]+app[app.index('struct UploadWork'):app.index('extern HWND hProfile')]
+    types=app[app.index("enum FileKind"):app.index("struct FtpProfile")]+app[app.index('struct SelectedEntry'):app.index('// The editor is a native EDIT')]+app[app.index('struct ModeDecision'):app.index('extern HWND hProfile')]
     (temp/'UploadTypes.inc').write_text(types)
     listing=(root/'core/Listing.cpp').read_text()
     transport=(root/'operations/DownloadModule.cpp').read_text()
@@ -19,9 +19,12 @@ with tempfile.TemporaryDirectory(prefix='ftp-upload-test-') as tmp:
     delete_snapshot=listing[listing.index('bool ReadDeleteSnapshot('):listing.index('namespace {\n// This pass is complete')]
     tree=listing[listing.index('bool IsEmptyUnixListing('):listing.index('// BEGIN INDEXED MODE LOOKUP')]
     (temp/'UploadListing.inc').write_text(reader+panel+lookup+tree+delete_snapshot)
-    security=(root/'core/Security.cpp').read_text()
-    (temp/'UploadMode.inc').write_text(security[security.index('bool FinishUploadMode('):])
-    (temp/'UploadSecurity.inc').write_text(security[security.index('Text NormalizeMode('):security.index('Text LocalModeStream(')]+security[security.index('bool ApplyRemoteMode('):security.index('bool SyncLocalMode(')])
+    compareSource=(root/'core/CompareModule.cpp').read_text()
+    decision=compareSource[compareSource.index('// BEGIN CHMOD DECISION'):compareSource.index('// END CHMOD DECISION')]
+    (temp/'UploadSecurity.inc').write_text(listing[listing.index('Text ParseUnixMode('):listing.index('Text LocalModeStream(')])
+    (temp/'UploadMode.inc').write_text(decision+compareSource[compareSource.index('// BEGIN UPLOAD MODE PREPARATION'):compareSource.index('// END UPLOAD MODE PREPARATION')])
+    curl=(root/'core/CurlModule.cpp').read_text()
+    (temp/'UploadCurl.inc').write_text(curl[curl.index('// BEGIN REMOTE MUTATION JOB'):curl.index('// END REMOTE MUTATION JOB')]+curl[curl.index('std::vector<bool> ApplyRemoteModes('):])
     coordinator=(root/'core/OperationModule.cpp').read_text().split('// BEGIN UPLOAD COORDINATION',1)[1].split('// END UPLOAD COORDINATION',1)[0]
     for forbidden in ('PrepareUploadVerification(', 'LookupRemoteMode(', 'ReadRemoteListing(', 'PrefetchListingPair(', 'VerifyRemoteMode('):
         assert forbidden not in coordinator, forbidden

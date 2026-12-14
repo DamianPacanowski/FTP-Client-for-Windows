@@ -126,6 +126,7 @@ extern const char* const RequiredLanguageKeys[] = {
     "operation.progress_stopping",
     "upload.progress_counts",
     "delete.progress_counts",
+    "log.preparing",
     "log.operation_stage",
     "log.operation_result",
     "log.sftp_operation_result",
@@ -142,6 +143,7 @@ extern const char* const RequiredLanguageKeys[] = {
     "download.progress_counts",
     "download.progress_wait",
     "download.progress_stage",
+    "operation.progress_commands",
     "download.progress_canceling",
     "download.overwrite_all",
     "log.download_cancelled",
@@ -174,6 +176,7 @@ extern const char* const RequiredLanguageKeys[] = {
     "log.ready",
     "log.remote_delete_failed",
     "log.remote_deleted",
+    "log.remote_deleting",
     "log.remote_folder_created",
     "log.remote_folder_failed",
     "log.select_download",
@@ -233,6 +236,8 @@ extern const char* const RequiredLanguageKeys[] = {
     "ui.download",
     "ui.host",
     "ui.language",
+    "settings.theme",
+    "settings.theme_save_failed",
     "ui.local",
     "ui.local_path",
     "ui.login",
@@ -298,6 +303,19 @@ Text SettingsPath()
 {
     FTP_TRACE();
     return AppDirectory() + _T("settings.ini");
+}
+
+// Read before the first startup trace; missing setting means off.
+void LoadDiagnosticSettings()
+{
+    SetOperationDiagnosticsEnabled(GetPrivateProfileInt(_T("Diagnostics"), _T("Enabled"), 0, SettingsPath().c_str()) == 1);
+}
+bool SaveDiagnosticSettings(bool enabled)
+{
+    if (!WritePrivateProfileString(_T("Diagnostics"), _T("Enabled"), enabled ? _T("1") : _T("0"), SettingsPath().c_str()))
+        return false;
+    SetOperationDiagnosticsEnabled(enabled);
+    return true;
 }
 
 // The one value is parsed as a unit: an incomplete or invalid setting is ignored.
@@ -486,6 +504,7 @@ bool ValidateLanguage(const LanguageMap& parsed)
         {"log.remote_folder_created", _T("0")},
         {"dialog.confirm_remote", _T("0")},
         {"log.remote_deleted", _T("0")},
+        {"log.remote_deleting", _T("0")},
         {"dialog.overwrite", _T("0")},
         {"operation.progress_total", _T("012")},
         {"operation.progress_overall", _T("01234")},
@@ -518,6 +537,7 @@ bool ValidateLanguage(const LanguageMap& parsed)
         {"download.progress_counts", _T("012")},
         {"upload.progress_counts", _T("012")},
         {"delete.progress_counts", _T("012")},
+        {"log.preparing", _T("0")},
         {"log.operation_stage", _T("0")},
         {"log.operation_result", _T("0")},
         {"log.sftp_operation_result", _T("0")},
@@ -531,6 +551,7 @@ bool ValidateLanguage(const LanguageMap& parsed)
         {"log.chmod_unchanged", _T("0")},
         {"log.listing_batch_fallback", _T("0")},
         {"download.progress_stage", _T("0")},
+        {"operation.progress_commands", _T("0")},
         {"download.overwrite_all", _T("0")},
         {"log.download_summary", _T("0")},
         {"log.download_timing", _T("0")},

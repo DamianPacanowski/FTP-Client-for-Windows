@@ -54,14 +54,6 @@ bool ParentChainSafe(const DownloadPlan& plan, const Text& localBase, size_t ind
 
 }
 
-void LogDownloadModeComparison(const DownloadPlan::Entry& entry, bool exists)
-{
-    FTP_TRACE();
-    const Text before = exists ? ReadLocalMode(entry.local) : Text();
-    AddLog("log.chmod_compare", Format("chmod.compare_before", {entry.remote,
-        before.empty() ? Text(_T("-")) : before, entry.mode}));
-}
-
 bool CompareStagedFile(const DownloadPlan& plan, const Text& localBase, size_t index, const DownloadEntryState& state)
 {
     FTP_TRACE();
@@ -82,7 +74,6 @@ bool CompareStagedFile(const DownloadPlan& plan, const Text& localBase, size_t i
     if ((attrs != INVALID_FILE_ATTRIBUTES && (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) ||
         (attrs == INVALID_FILE_ATTRIBUTES && attrError != ERROR_FILE_NOT_FOUND && attrError != ERROR_PATH_NOT_FOUND))
     { AddLog("log.download_compare_failed", entry.local); return FTP_TRACE_RESULT((false)); }
-    LogDownloadModeComparison(entry, attrs != INVALID_FILE_ATTRIBUTES);
     return FTP_TRACE_RESULT((true));
 }
 
@@ -132,3 +123,116 @@ bool CompareDirectoryChildren(const DownloadPlan& plan, size_t index,
     if (!same) AddLog("log.download_tree_mismatch", entries[index].local);
     return FTP_TRACE_RESULT((same));
 }
+
+// BEGIN CHMOD DECISION
+Text NormalizeMode(const Text& value)
+{
+    FTP_TRACE();
+    if ((value.size() != 3 && value.size() != 4) ||
+        value.find_first_not_of(_T("01234567")) != Text::npos) return Text();
+    return value.size() == 4 && value[0] == _T('0') ? value.substr(1) : value;
+}
+
+// Pure comparison. A STOR may reset permissions, even when the initial
+// values match. New objects have no known server mode. Never guess umask.
+ModeDecision CHMOD(OperationKind operation, bool directory, bool exists,
+                   const Text& local, const Text& remote)
+{
+    FTP_TRACE();
+    ModeDecision result;
+    if (operation == OperationKind::Upload)
+    {
+        result.desired = exists ? NormalizeMode(remote) : NormalizeMode(local);
+        result.applyRemote = !result.desired.empty() && (!exists || !directory);
+        result.writeLocal = exists && !result.desired.empty() && NormalizeMode(local) != result.desired;
+    }
+    else if (operation == OperationKind::Download)
+    {
+        result.desired = NormalizeMode(remote);
+        // A staged file needs its own ADS even if the old destination matched.
+        result.writeLocal = !result.desired.empty() && (!directory || !exists || NormalizeMode(local) != result.desired);
+    }
+    FTP_TRACE_VALUE("chmod_known", !result.desired.empty());
+    FTP_TRACE_VALUE("chmod_remote_required", result.applyRemote);
+    FTP_TRACE_VALUE("chmod_local_required", result.writeLocal);
+    return result;
+}
+
+ModeDecision CHMOD(const Text& requested, const Text& previous, bool remote)
+{
+    FTP_TRACE();
+    ModeDecision result;
+    result.desired = NormalizeMode(requested);
+    const bool changed = !result.desired.empty() && result.desired != NormalizeMode(previous);
+    result.applyRemote = remote && changed;
+    result.writeLocal = !remote && changed;
+    return result;
+}
+// END CHMOD DECISION
+
+// BEGIN UPLOAD MODE PREPARATION
+// Work records describe the existing operation tree, not another tree/list.
+// Complete all comparisons before the first server modification.
+bool PrepareUploadModes(const Text& localParent, const Text& remoteParent,
+                        const std::vector<TreeEntry>& entries, const OperationTreePlan& plan,
+                        const std::map<Text, RemoteModeInfo>& snapshot,
+                        std::map<Text, UploadWork>& prepared, unsigned depth, bool parentExisted)
+{
+    FTP_TRACE();
+    if (depth >= 128 || OperationStopRequested()) return FTP_TRACE_RESULT(false);
+    for (const auto& entry : entries)
+    {
+        PumpDownloadMessages();
+        if (OperationStopRequested()) return FTP_TRACE_RESULT(false);
+        if (!IsSafeLocalName(entry.name) || !IsSafeRemoteName(entry.name)) continue;
+        UploadWork w;
+        w.local = JoinPath(localParent, entry.name, _T('\\'));
+        w.remote = JoinPath(remoteParent, entry.name, _T('/'));
+        DWORD attrs = GetFileAttributes(w.local.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            (((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) != entry.directory)) continue;
+        if (!ReadUploadBefore(w.remote, parentExisted, snapshot, w.before) ||
+            (w.before.exists && w.before.directory != entry.directory))
+        { AddLog("log.chmod_lookup_failed", w.remote); continue; }
+        w.localMode = ReadLocalMode(w.local);
+        w.mode = CHMOD(OperationKind::Upload, entry.directory, w.before.exists, w.localMode, w.before.mode);
+        FTP_DETAIL_LOG("log.chmod_compare", Format("chmod.compare_before", {w.remote,
+            w.localMode.empty() ? Text(_T("-")) : w.localMode, w.before.exists ? w.before.mode : Text(_T("-"))}));
+        // An existing object with unknown mode is not safe to overwrite.
+        if (w.before.exists && w.mode.desired.empty()) continue;
+        w.ready = true;
+        const Text local = w.local, remote = w.remote;
+        const bool existed = w.before.exists;
+        if (!prepared.emplace(remote, std::move(w)).second) return FTP_TRACE_RESULT(false);
+        if (entry.directory)
+        {
+            auto children = plan.children.find(local);
+            if (children == plan.children.end() || !PrepareUploadModes(local, remote, children->second,
+                plan, snapshot, prepared, depth + 1, existed)) return FTP_TRACE_RESULT(false);
+        }
+    }
+    return FTP_TRACE_RESULT(!OperationStopRequested());
+}
+// END UPLOAD MODE PREPARATION
+
+// BEGIN DOWNLOAD MODE PREPARATION
+bool PrepareDownloadModes(const DownloadPlan& plan, std::vector<DownloadEntryState>& states)
+{
+    FTP_TRACE();
+    if (states.size() != plan.entries().size()) return FTP_TRACE_RESULT(false);
+    for (size_t i = 0; i < states.size(); ++i)
+    {
+        PumpDownloadMessages();
+        if (DownloadCancelled()) return FTP_TRACE_RESULT(false);
+        const auto& entry = plan.entries()[i];
+        const DWORD attrs = GetFileAttributes(entry.local.c_str());
+        const bool exists = attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+        const Text previous = exists ? ReadLocalMode(entry.local) : Text();
+        states[i].mode = CHMOD(OperationKind::Download, entry.directory, exists, previous, entry.mode);
+        if (states[i].mode.desired.empty()) return FTP_TRACE_RESULT(false);
+        FTP_DETAIL_LOG("log.chmod_compare", Format("chmod.compare_before", {entry.remote,
+            previous.empty() ? Text(_T("-")) : previous, states[i].mode.desired}));
+    }
+    return FTP_TRACE_RESULT(true);
+}
+// END DOWNLOAD MODE PREPARATION

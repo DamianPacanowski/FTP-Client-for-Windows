@@ -8,6 +8,15 @@ namespace {
 // reentrancy. No logging of the logging/rendering machinery itself.
 thread_local OperationTraceScope* currentLogCall = nullptr;
 thread_local bool renderingLog = false;
+// One transient suffix, never a series of animation records in the export.
+bool preparingActive = false;
+ULONGLONG preparingStarted = 0;
+size_t renderedPreparingChars = 0;
+size_t renderedPreparingDots = 0;
+size_t PreparingDots() noexcept
+{
+    return preparingActive ? static_cast<size_t>((GetTickCount64() - preparingStarted) / 1000 % 3 + 1) : 0;
+}
 
 struct LogErrorGuard {
     DWORD winError = GetLastError();
@@ -99,30 +108,40 @@ void WriteLog(bool rebuild) noexcept
     try {
         const size_t count = logEntries.size();
         const size_t first = rebuild ? 0 : renderedLogEntries;
+        const size_t dots = PreparingDots();
+        if (!rebuild && count == first && !lostLogEntries && dots == renderedPreparingDots) return;
+        Text preparing;
+        if (dots) preparing = Format("log.preparing", {Text(dots, _T('.'))}) + _T("\r\n");
         Text text;
         for (size_t i = first; i < count; ++i) AppendLogText(text, logEntries[i]);
         if (lostLogEntries)
             text += FromBytes("[OperationModule] WARNING: records not retained (allocation failure): " + std::to_string(lostLogEntries)) + _T("\r\n");
+        text += preparing;
         if (rebuild) {
             if (!SetWindowText(hLog, text.c_str())) return;
-        } else if (!text.empty()) {
+        } else if (!text.empty() || renderedPreparingChars) {
             const int before = GetWindowTextLength(hLog);
-            SendMessage(hLog, EM_SETSEL, before, before);
+            const bool validTail = before >= 0 && static_cast<size_t>(before) >= renderedPreparingChars;
+            const int base = validTail ? before - static_cast<int>(renderedPreparingChars) : 0;
+            SendMessage(hLog, EM_SETSEL, base, before);
             // Some EDIT implementations reject replacement in read-only mode.
             // This synchronous update never leaves the edit writable to the user.
             SendMessage(hLog, EM_SETREADONLY, FALSE, 0);
             SendMessage(hLog, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(text.c_str()));
             SendMessage(hLog, EM_SETREADONLY, TRUE, 0);
             const int after = GetWindowTextLength(hLog);
-            if (after < before || static_cast<size_t>(after - before) != text.size()) {
+            if (!validTail || after < base || static_cast<size_t>(after - base) != text.size()) {
                 // Preserve previous behaviour if append is unsupported or truncated.
                 Text complete;
                 for (size_t i = 0; i < count; ++i) AppendLogText(complete, logEntries[i]);
                 if (lostLogEntries)
                     complete += FromBytes("[OperationModule] WARNING: records not retained (allocation failure): " + std::to_string(lostLogEntries)) + _T("\r\n");
+                complete += preparing;
                 if (!SetWindowText(hLog, complete.c_str())) return;
             }
         }
+        renderedPreparingChars = preparing.size();
+        renderedPreparingDots = dots;
         lostLogEntries = 0;
         FinishLogRender(count);
     } catch (...) {
@@ -135,7 +154,7 @@ void WriteLog(bool rebuild) noexcept
 OperationTraceScope::OperationTraceScope(const char* file, const char* function, bool enabled) noexcept
     : file_(file), function_(function)
 {
-    if (!enabled || renderingLog) return;
+    if (!OperationDiagnosticsEnabled() || !enabled || renderingLog) return;
     LogErrorGuard errors;
     parent_ = currentLogCall;
     id_ = ++nextLogCallId;
@@ -149,6 +168,10 @@ OperationTraceScope::OperationTraceScope(const char* file, const char* function,
 }
 OperationTraceScope::~OperationTraceScope() noexcept
 {
+    Finish();
+}
+void OperationTraceScope::Finish() noexcept
+{
     if (!id_) return;
     LogErrorGuard errors;
     const long long now = LogNowUs();
@@ -158,10 +181,23 @@ OperationTraceScope::~OperationTraceScope() noexcept
     if (parent_) e.parentId = parent_->id_;
     currentLogCall = parent_;
     StoreLog(std::move(e));
+    id_ = 0;
+}
+void SetOperationDiagnosticsEnabled(bool enabled) noexcept
+{
+    if (enabled == OperationDiagnosticsEnabled()) return;
+    if (!enabled) {
+        // Mark partial scopes at the switch boundary, never log their later destructors.
+        while (currentLogCall) {
+            OperationTraceValue("diagnostics_scope_truncated", 1);
+            currentLogCall->Finish();
+        }
+    }
+    operationDiagnosticsEnabled = enabled;
 }
 void OperationTraceValue(const char* label, std::uint64_t value) noexcept
 {
-    if (renderingLog || !currentLogCall) return;
+    if (!OperationDiagnosticsEnabled() || renderingLog || !currentLogCall) return;
     LogErrorGuard errors;
     LogEntry e;
     e.kind = LogEventKind::Value; e.file = currentLogCall->file_; e.function = currentLogCall->function_;
@@ -212,7 +248,7 @@ void RenderLog() noexcept
 }
 void FlushOperationLog(bool force) noexcept
 {
-    if (renderingLog || (!logDirty && !logRebuildPending) || !hLog) return;
+    if (renderingLog || (!logDirty && !logRebuildPending && !preparingActive && !renderedPreparingChars) || !hLog) return;
     LogErrorGuard errors;
     if (!force && GetTickCount64() - lastLogRender < 1000) return;
     WriteLog(logRebuildPending);
@@ -227,6 +263,32 @@ void AddLog(const char* key, const Text& value) noexcept
         StoreLog(std::move(e));
     } catch (...) { ++lostLogEntries; ++totalLostLogEntries; logDirty = true; }
     FlushOperationLog(!deferLogRendering);
+}
+// Successful protocol command details are diagnostic-only, regardless of protocol.
+// Failed results remain visible in both modes.
+bool OperationCommandLogEnabled() noexcept
+{
+    return OperationDiagnosticsEnabled();
+}
+OperationPreparingScope::OperationPreparingScope() noexcept
+{
+    if (OperationDiagnosticsEnabled() || preparingActive) return;
+    LogErrorGuard errors;
+    owns_ = true;
+    preparingStarted = GetTickCount64();
+    preparingActive = true;
+    FlushOperationLog(true);
+}
+OperationPreparingScope::~OperationPreparingScope() noexcept { Finish(); }
+void OperationPreparingScope::Finish() noexcept
+{
+    if (!owns_) return;
+    LogErrorGuard errors;
+    owns_ = false;
+    preparingActive = false;
+    // One stable entry for copy/export. The renderer replaces the transient suffix.
+    try { AddLog("log.preparing", _T("...")); } catch (...) {}
+    FlushOperationLog(true);
 }
 // END CENTRAL LOG IMPLEMENTATION
 
@@ -310,7 +372,7 @@ void SetPhase(DownloadPhase phase, const char* key)
     auto& p = *activeDownload;
     p.downloadPhase = phase;
     p.stage = Tr(key); p.stageStarted = RateClock();
-    AddLog("log.download_phase", p.stage);
+    if (OperationDiagnosticsEnabled()) AddLog("log.download_phase", p.stage);
     UpdateDownloadProgress(true);
 }
 
@@ -323,8 +385,8 @@ bool FinalizeDownloadedFile(const DownloadPlan& plan, const Text& localBase, siz
     if (!CompareStagedFile(plan, localBase, index, state)) return FTP_TRACE_RESULT((false));
     if (!CommitDownloadedFile(entry, state)) return FTP_TRACE_RESULT((false));
     if (!ComparePublishedSize(entry)) return FTP_TRACE_RESULT((false));
-    if (!CompareLocalMode(entry)) return FTP_TRACE_RESULT((CommitDownloadedMode(entry)));
-    AddLog("log.chmod_synced", entry.local + _T(" = ") + entry.mode);
+    if (!CompareLocalMode(entry)) return FTP_TRACE_RESULT((CommitDownloadedMode(entry, state)));
+    FTP_DETAIL_LOG("log.chmod_synced", entry.local + _T(" = ") + entry.mode);
     return FTP_TRACE_RESULT((true));
 }
 
@@ -345,7 +407,7 @@ void FinalizeDownloadedTree(const DownloadPlan& plan, const Text& localBase, std
             const bool ok = FinalizeDownloadedFile(plan, localBase, i, state);
             state.status = ok ? DownloadEntryStatus::Verified : DownloadEntryStatus::Failed;
             if (activeDownload) { if (ok) ++activeDownload->saved; else ++activeDownload->failed; }
-            AddLog(ok ? "log.download_ok" : "log.download_failed", entries[i].remote);
+            if (OperationDiagnosticsEnabled() || !ok) AddLog(ok ? "log.download_ok" : "log.download_failed", entries[i].remote);
         }
         if (!DiscardDownloadStage(state)) AddLog("log.download_compare_failed", state.temp); // RAII retries cleanup.
         if (activeDownload && (state.status == DownloadEntryStatus::Verified || state.status == DownloadEntryStatus::Failed || state.status == DownloadEntryStatus::Skipped))
@@ -370,13 +432,12 @@ void FinalizeDownloadedTree(const DownloadPlan& plan, const Text& localBase, std
             if (ok)
             {
                 const bool structure = CompareDirectoryChildren(plan, i, children[i]);
-                LogDownloadModeComparison(entries[i], true);
-                const bool mode = CommitDownloadedMode(entries[i]);
+                const bool mode = CommitDownloadedMode(entries[i], state);
                 ok = structure && mode && allChildren;
             }
             state.status = ok ? DownloadEntryStatus::Verified : DownloadEntryStatus::Failed;
             if (!ok && activeDownload && !DownloadCancelled()) ++activeDownload->failed;
-            AddLog(ok ? "log.download_ok" : "log.download_failed", entries[i].remote);
+            if (OperationDiagnosticsEnabled() || !ok) AddLog(ok ? "log.download_ok" : "log.download_failed", entries[i].remote);
         }
         if (activeDownload && (state.status == DownloadEntryStatus::Verified || state.status == DownloadEntryStatus::Failed || state.status == DownloadEntryStatus::Skipped))
             ++activeDownload->comparedEntries;
@@ -399,6 +460,9 @@ void DownloadFile()
     DownloadSession session(GetParent(hLog));
     if (!session.ready()) { AddLog("log.download_progress_failed"); return; }
     auto& p = session.progress;
+    if (!OperationDiagnosticsEnabled())
+        for (const auto& entry : selected) AddLog("log.downloading", entry.name);
+    OperationPreparingScope preparing;
     SetPhase(DownloadPhase::Listing, "download.phase_listing");
     const Text localBase = currentLocalPath;
     const Text remoteBase = currentRemotePath;
@@ -412,15 +476,20 @@ void DownloadFile()
     FTP_TRACE_VALUE("manifest_bytes", plan.bytes());
     p.totalFiles = plan.files(); p.totalFolders = plan.folders(); p.overallKnown = true;
     DiscoverProgressEntries(plan.entries().size());
-    AddLog("log.download_manifest", Format("download.manifest_values", {
-        RateAmount(plan.files()), RateAmount(plan.folders()), RateAmount(plan.bytes())}));
-    for (const auto& entry : selected) AddLog("log.downloading", entry.name);
+    if (OperationDiagnosticsEnabled())
+    {
+        AddLog("log.download_manifest", Format("download.manifest_values", {
+            RateAmount(plan.files()), RateAmount(plan.folders()), RateAmount(plan.bytes())}));
+        for (const auto& entry : selected) AddLog("log.downloading", entry.name);
+    }
     std::vector<DownloadEntryState> states(plan.entries().size());
     TempCleanup cleanup{states};
     SetPhase(DownloadPhase::Prepare, "download.phase_prepare");
     const RateTime prepareStart = RateClock();
+    if (!PrepareDownloadModes(plan, states)) return;
     PrepareDownloadTargets(plan, localBase, states);
     const auto prepareTime = RateClock() - prepareStart;
+    preparing.Finish();
     bool supported = true;
     for (const auto& entry : selected) if (entry.kind == KIND_UNSUPPORTED) { supported = false; ++p.failed; }
     const RateTime transferStart = RateClock();
@@ -446,14 +515,14 @@ void DownloadFile()
     for (size_t i = 0; i < selected.size(); ++i)
         AddLog(results[i] ? "log.download_ok" : "log.download_failed", selected[i].name);
     if (DownloadCancelled()) AddLog("log.download_cancelled");
-    AddLog("log.download_summary", Format("download.progress_counts", {
+    AddLog(OperationDiagnosticsEnabled() ? "log.download_summary" : "log.operation_summary", Format("download.progress_counts", {
         RateAmount(p.saved), RateAmount(p.failed), RateAmount(p.skipped)}));
-    AddLog("log.download_timing", Format("download.timing_values", {
+    AddLog(OperationDiagnosticsEnabled() ? "log.download_timing" : "log.operation_timing", Format("download.timing_values", {
         FromBytes(DurationMilliseconds(ElapsedMicroseconds(RateClock() - p.started))),
         FromBytes(DurationMilliseconds(ElapsedMicroseconds(p.listingDuration))), RateAmount(p.listingProcesses),
         FromBytes(DurationMilliseconds(ElapsedMicroseconds(p.retrDuration))), RateAmount(p.retrProcesses),
         FromBytes(DurationMilliseconds(ElapsedMicroseconds(p.finalizeDuration)))}));
-    AddLog("log.download_phases", Format("download.phase_values", {FromBytes(DurationMilliseconds(ElapsedMicroseconds(listingTime))),
+    if (OperationDiagnosticsEnabled()) AddLog("log.download_phases", Format("download.phase_values", {FromBytes(DurationMilliseconds(ElapsedMicroseconds(listingTime))),
         FromBytes(DurationMilliseconds(ElapsedMicroseconds(prepareTime))),
         FromBytes(DurationMilliseconds(ElapsedMicroseconds(transferTime))),
         FromBytes(DurationMilliseconds(ElapsedMicroseconds(p.finalizeDuration)))}));
@@ -493,7 +562,7 @@ std::vector<bool> DeleteRemoteGroup(const Text& parent, const std::vector<TreeEn
             results[indexes[i]] = done[i];
             RecordDeleteResult(removed, JoinPath(parent, entries[indexes[i]].name, _T('/')), done[i]);
             CountDownloadFile(done[i], false, false, false);
-            AddLog(done[i] ? "log.remote_deleted" : "log.remote_delete_failed", jobs[i].stage.substr(5));
+            if (OperationDiagnosticsEnabled() || !done[i]) AddLog(done[i] ? "log.remote_deleted" : "log.remote_delete_failed", jobs[i].stage.substr(5));
         }
         RecordConfirmedBatch(confirmed);
         jobs.clear(); indexes.clear();
@@ -527,7 +596,7 @@ std::vector<bool> DeleteRemoteGroup(const Text& parent, const std::vector<TreeEn
         CountDownloadFile(results[i], false, true);
         // RMD takes execution time but does not remove file payload bytes.
         if (results[i]) { ConfirmedBatch confirmed; RecordConfirmedBatch(confirmed); }
-        AddLog(results[i] ? "log.remote_deleted" : "log.remote_delete_failed", path);
+        if (OperationDiagnosticsEnabled() || !results[i]) AddLog(results[i] ? "log.remote_deleted" : "log.remote_delete_failed", path);
     }
     return results;
 }
@@ -539,12 +608,11 @@ namespace {
 // Operation-local results; no persistent state in the coordinator.
 std::vector<bool> UploadGroup(const Text& localParent, const Text& remoteParent,
                               const std::vector<TreeEntry>& entries, const OperationTreePlan& plan,
-                              std::map<Text, RemoteModeInfo>& snapshot, unsigned depth = 0, bool parentAlreadyExisted = true)
+                              std::map<Text, RemoteModeInfo>& snapshot, const std::map<Text, UploadWork>& prepared, unsigned depth = 0)
 {
     FTP_TRACE();
     FTP_TRACE_VALUE("entries", entries.size());
     FTP_TRACE_VALUE("depth", depth);
-    FTP_TRACE_VALUE("parent_existed", parentAlreadyExisted);
     std::vector<bool> results(entries.size(), false);
     if (depth >= 128 || OperationStopRequested()) return results;
     DiscoverProgressEntries(entries.size());
@@ -555,24 +623,17 @@ std::vector<bool> UploadGroup(const Text& localParent, const Text& remoteParent,
             PumpDownloadMessages();
             if (OperationStopRequested()) break;
             const auto& entry = entries[i];
-            if (!IsSafeLocalName(entry.name) || !IsSafeRemoteName(entry.name)) continue;
+            const Text remote = JoinPath(remoteParent, entry.name, _T('/'));
+            const auto found = prepared.find(remote);
+            if (found == prepared.end()) continue;
             auto& w = work[i];
-            w.local = JoinPath(localParent, entry.name, _T('\\'));
-            w.remote = JoinPath(remoteParent, entry.name, _T('/'));
+            w = found->second;
+            if (w.local != JoinPath(localParent, entry.name, _T('\\'))) { w.ready = false; continue; }
             DWORD attrs = GetFileAttributes(w.local.c_str());
             if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) ||
-                ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) != entry.directory) continue;
-            // Only confirmed MKD permits treating a new parent's children
-            // as initially absent. Failed/ambiguous initial lookups never do.
-            if (!ReadUploadBefore(w.remote, parentAlreadyExisted, snapshot, w.before))
-            { AddLog("log.chmod_lookup_failed", w.remote); continue; }
-            if (w.before.exists && w.before.directory != entry.directory)
-            { AddLog("log.chmod_lookup_failed", w.remote); continue; }
-            w.localMode = ReadLocalMode(w.local);
-            AddLog("log.chmod_compare", Format("chmod.compare_before", {w.remote,
-                w.localMode.empty() ? Text(_T("-")) : w.localMode, w.before.exists ? w.before.mode : Text(_T("-"))}));
-            if (w.before.exists && !SyncLocalMode(w.local, w.before.mode)) continue;
-            w.ready = true;
+                (((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) != entry.directory)) { w.ready = false; continue; }
+            // Execute the local synchronization decided before the first STOR/MKD.
+            if (w.mode.writeLocal && !SyncLocalMode(w.local, w.mode.desired)) w.ready = false;
         }
     }
     // The initial snapshot is the only remote listing phase.
@@ -586,19 +647,26 @@ std::vector<bool> UploadGroup(const Text& localParent, const Text& remoteParent,
         ConfirmedBatch confirmed;
         for (size_t j = 0; j < indexes.size(); ++j)
         {
-            const size_t i = indexes[j];
-            auto& w = work[i];
+            const size_t i = indexes[j]; auto& w = work[i];
             ByteCount afterSize = 0;
             const bool stableSize = sent[j] && w.sourceBytesKnown &&
                 ReadUploadSourceSize(w.local, afterSize) && afterSize == w.sourceBytes;
             RecordUploadFileResult(snapshot, w.remote, sent[j], w.sourceBytes, stableSize, w.before);
             if (sent[j]) confirmed.add(w.sourceBytes, stableSize);
-            // Failed overwrites still attempt to restore the prior mode,
-            // but are never counted as a successful file transfer.
-            const bool preserved = (sent[j] || w.before.exists) && FinishUploadMode(w, false, snapshot);
-            results[i] = sent[j] && preserved && (!w.sourceBytesKnown || stableSize);
+            results[i] = sent[j] && (!w.sourceBytesKnown || stableSize);
+        }
+        const auto modes = SendUploadModes(work, indexes, &sent);
+        for (size_t j = 0; j < indexes.size(); ++j)
+        {
+            if (!modes[j].attempted) continue;
+            const size_t i = indexes[j]; const auto& w = work[i];
+            RecordUploadModeResult(snapshot, w.remote, modes[j].acknowledged, w.mode.desired);
+            if (!modes[j].acknowledged) { AddLog("log.chmod_preserve_failed", w.remote); results[i] = false; }
+        }
+        for (size_t i : indexes)
+        {
             CountDownloadFile(results[i]);
-            AddLog(results[i] ? "log.upload_ok" : "log.upload_failed", w.remote);
+            if (OperationDiagnosticsEnabled() || !results[i]) AddLog(results[i] ? "log.upload_ok" : "log.upload_failed", work[i].remote);
         }
         RecordConfirmedBatch(confirmed);
         indexes.clear();
@@ -633,7 +701,7 @@ std::vector<bool> UploadGroup(const Text& localParent, const Text& remoteParent,
             RecordUploadDirectoryResult(snapshot, w.remote, created, w.before);
             if (!created) { CountDownloadFile(false, false, true); AddLog("log.upload_failed", w.remote); continue; }
         }
-        auto uploaded = UploadGroup(w.local, w.remote, children, plan, snapshot, depth + 1, w.before.exists);
+        auto uploaded = UploadGroup(w.local, w.remote, children, plan, snapshot, prepared, depth + 1);
         if (w.before.exists) RecordUploadDirectoryResult(snapshot, w.remote, true, w.before);
         directories.push_back(i);
         contentsOk.push_back(std::find(uploaded.begin(), uploaded.end(), false) == uploaded.end());
@@ -641,13 +709,19 @@ std::vector<bool> UploadGroup(const Text& localParent, const Text& remoteParent,
     FTP_TRACE_VALUE("upload_directory_group", directories.size());
     if (!directories.empty())
     {
+        const auto modes = SendUploadModes(work, directories, nullptr);
         for (size_t j = 0; j < directories.size(); ++j)
         {
-            const size_t i = directories[j];
-            const bool preserved = FinishUploadMode(work[i], true, snapshot);
-            results[i] = contentsOk[j] && preserved;
+            const size_t i = directories[j]; const auto& w = work[i];
+            results[i] = contentsOk[j];
+            if (!modes[j].attempted) continue;
+            RecordUploadModeResult(snapshot, w.remote, modes[j].acknowledged, w.mode.desired);
+            if (!modes[j].acknowledged) { AddLog("log.chmod_preserve_failed", w.remote); results[i] = false; }
+        }
+        for (size_t i : directories)
+        {
             CountDownloadFile(results[i], false, true);
-            AddLog(results[i] ? "log.upload_ok" : "log.upload_failed", work[i].remote);
+            if (OperationDiagnosticsEnabled() || !results[i]) AddLog(results[i] ? "log.upload_ok" : "log.upload_failed", work[i].remote);
         }
     }
     return results;
@@ -670,16 +744,21 @@ void UploadFile()
         targets.push_back({entry.name, entry.kind == KIND_FOLDER});
     }
     UpdateWindow(GetParent(hLog));
+    OperationPreparingScope preparing;
     OperationTreePlan plan;
-    if (!BuildOperationTree(currentLocalPath, targets, false, true, plan)) { LogMutationSummary(session); return; }
+    if (!BuildOperationTree(currentLocalPath, targets, false, true, plan)) { preparing.Finish(); LogMutationSummary(session); return; }
     const auto totals = MeasureOperationTree(plan, false);
     InitializeMutationMeasurement(totals, false);
     UpdateDownloadProgress(true);
     std::map<Text, RemoteModeInfo> snapshot;
     std::vector<PanelRow> panel;
     if (!ReadUploadSnapshot(currentLocalPath, currentRemotePath, plan.roots, plan, snapshot, &panel))
-    { LogMutationSummary(session); return; }
-    auto results = UploadGroup(currentLocalPath, currentRemotePath, plan.roots, plan, snapshot);
+    { preparing.Finish(); LogMutationSummary(session); return; }
+    std::map<Text, UploadWork> prepared;
+    if (!PrepareUploadModes(currentLocalPath, currentRemotePath, plan.roots, plan, snapshot, prepared))
+    { preparing.Finish(); LogMutationSummary(session); return; }
+    preparing.Finish();
+    auto results = UploadGroup(currentLocalPath, currentRemotePath, plan.roots, plan, snapshot, prepared);
     LogMeasuredTransfer(std::find(results.begin(), results.end(), false) == results.end());
     UpdateDownloadProgress(true);
     for (size_t i = 0; i < entries.size(); ++i)
@@ -731,12 +810,16 @@ void DeleteFile(HWND hwnd, bool remote)
     std::vector<PanelRow> panel;
     std::vector<bool> results(entries.size(), false);
     const Text parent = currentRemotePath;
+    if (!OperationDiagnosticsEnabled())
+        for (const auto& entry : entries) AddLog("log.remote_deleting", entry.name);
+    OperationPreparingScope preparing;
     if (!ReadDeleteSnapshot(parent, entries, plan, indexes, panel))
-    { AddLog("log.remote_listing_unsafe"); LogMutationSummary(session); return; }
+    { AddLog("log.remote_listing_unsafe"); preparing.Finish(); LogMutationSummary(session); return; }
     std::vector<Text> removed;
     const auto totals = MeasureOperationTree(plan, true);
     InitializeMutationMeasurement(totals, true);
     UpdateDownloadProgress(true);
+    preparing.Finish();
     auto deleted = DeleteRemoteGroup(parent, plan.roots, plan, removed);
     LogMeasuredTransfer(std::find(deleted.begin(), deleted.end(), false) == deleted.end());
     UpdateDownloadProgress(true);

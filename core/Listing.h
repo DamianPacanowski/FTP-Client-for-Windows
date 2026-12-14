@@ -49,3 +49,9 @@ bool ReadSftpEditSnapshot(const Text& parent, const std::vector<Text>& names,
                           std::map<Text, RemoteModeInfo>& snapshot, std::vector<PanelRow>& panel);
 void RecordSftpEditRow(std::vector<PanelRow>& panel, const Text& name, bool directory,
                         bool created, bool acknowledged, const Text& mode);
+
+Text ParseUnixMode(const std::string& perms);
+Text LocalModeStream(const Text& path);
+Text ReadLocalMode(const Text& path);
+
+bool ReadRemoteEditSnapshot(const Text& parent, const std::vector<Text>& names, std::map<Text, RemoteModeInfo>& snapshot, std::vector<PanelRow>& panel);

@@ -24,6 +24,8 @@ pre=r'''
 #define FTP_TRACE_VALUE(k,v) ((void)(v))
 #define _T(x) x
 using Text=std::string; using TCHAR=char; using DWORD=unsigned long;
+static bool diagnosticsEnabled=true;
+static bool OperationDiagnosticsEnabled(){return diagnosticsEnabled;}
 struct CurlJob { Text args, stage; };
 Text FromBytes(const std::string& s) {return s;}
 '''
@@ -64,6 +66,11 @@ int main(int argc,char** argv) {
  check(DownloadBatchPrefix("OPTIONS").find("FTPCLIENT_TIMING_%{urlnum}")!=std::string::npos);
  curlVersion=ParseCurlVersionInfo("curl 7.75.0");check(DownloadBatchPrefix("OPTIONS").find("time_posttransfer")==std::string::npos);
  LogCurlTransferDiagnostics(v,"STOR /x",nullptr,true,true,0);
+ diagnosticsEnabled=false;
+ check(BatchSegment({"ARGS","STOR /x"},0).find("FTPCLIENT_TIMING_")==std::string::npos);
+ check(BatchSegment({"ARGS","STOR /x"},0).find("FTPCLIENT_STATUS_0:")!=std::string::npos);
+ check(DownloadBatchPrefix("OPTIONS").find("FTPCLIENT_TIMING_")==std::string::npos);
+ check(DownloadBatchPrefix("OPTIONS").find("FTPCLIENT_STATUS_%{urlnum}")!=std::string::npos);
  std::cout<<"Timing helper checks passed\n";
 }
 '''

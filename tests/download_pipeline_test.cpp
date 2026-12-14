@@ -64,5 +64,44 @@ int main(int argc,char** argv){assert(argc==2);base=argv[1];reset();ByteCount to
  CHECK((routedEvents==std::vector<Text>{"connect","disconnect","localFile","localFolder","remoteFolder","openSelected","localItem:4","remoteItem:7","applyProfile","saveProfile","deleteProfile","language","chmod:commit","chmod:cancel"}));
  RunOperation(OperationRequest::ExportLog,nullptr);CHECK(routedEvents.back()=="exportLog");
  auto localBefore=localRefresh,remoteBefore=remoteRefresh;RunOperation(OperationRequest::RefreshLocal,nullptr);RunOperation(OperationRequest::RefreshRemote,nullptr);CHECK(localRefresh==localBefore+1);CHECK(remoteRefresh==remoteBefore+1);
+ // The same real Download pipeline in both presentation modes.
+ for(bool detailed:{false,true}){
+  operationDiagnosticsEnabled=detailed;reset();dir("/","d");file("/d","f",10,"600");selections={{"d",KIND_FOLDER,1}};
+  RunOperation(OperationRequest::Download,nullptr);
+  auto has=[&](const Text& key,const Text& value){return std::find(logs.begin(),logs.end(),std::make_pair(key,value))!=logs.end();};
+  CHECK(lastProgress.saved==1&&lastProgress.failed==0&&lastProgress.rate.committed==10);
+  CHECK(has("log.download_ok","/d/f")==detailed);CHECK(has("log.download_ok","/d")==detailed);
+  CHECK(has("log.download_ok","d"));CHECK(logged("log.download_phases")==detailed);
+  CHECK(logged("log.download_summary")==detailed&&logged("log.download_timing")==detailed&&logged("log.download_payload_total"));
+  CHECK(logged("log.operation_summary")==!detailed&&logged("log.operation_timing")==!detailed);
+  CHECK(logged("log.download_manifest")==detailed&&logged("log.download_phase")==detailed);
+  if (!detailed) {
+   // The portable FTP_DETAIL_LOG macro intentionally keeps CHMOD details.
+   // Check the coordinator order, excluding those test-only entries.
+   std::vector<Text> keys;for(const auto& l:logs) if(l.first!="log.chmod_compare"&&l.first!="log.chmod_synced") keys.push_back(l.first);
+   CHECK((keys==std::vector<Text>{"log.downloading","log.preparing","log.download_payload_total","log.download_ok","log.operation_summary","log.operation_timing"}));
+  } else {
+   CHECK(!logged("log.preparing"));
+   CHECK(std::count_if(logs.begin(),logs.end(),[](const auto& l){return l.first=="log.download_phase";})==5);
+  }
+  reset();file("/","bad",10);selections={{"bad",KIND_FILE,1}};remotePayload["/bad"]=9;
+  RunOperation(OperationRequest::Download,nullptr);CHECK(lastProgress.failed==1&&has("log.download_failed","/bad"));
+ }
+ // Top-level dispatcher: OFF start/preparation/result/summary/timing order.
+ for (bool detailed:{false,true}) {
+  operationDiagnosticsEnabled=detailed;
+  for (auto request:{OperationRequest::Upload,OperationRequest::DeleteRemote}) {
+   reset();payloadFile(winpath(base/"a"),17);file("/","a",23);selections={{"a",KIND_FILE,1}};
+   RunOperation(request,nullptr);
+   auto count=[&](const Text& key){return std::count_if(logs.begin(),logs.end(),[&](const auto& e){return e.first==key;});};
+   auto pos=[&](const Text& key){return std::find_if(logs.begin(),logs.end(),[&](const auto& e){return e.first==key;})-logs.begin();};
+   const bool upload=request==OperationRequest::Upload;
+   Text start=upload?"log.uploading":"log.remote_deleting", result=upload?"log.upload_ok":"log.remote_deleted";
+   CHECK(count(start)==(upload||!detailed?1:0));CHECK(count("log.preparing")==(!detailed?1:0));
+   CHECK(count(result)==1&&count("log.operation_summary")==1&&count("log.operation_timing")==1);
+   if(!detailed) CHECK(pos(start)<pos("log.preparing")&&pos("log.preparing")<pos(result)&&pos(result)<pos("log.operation_summary")&&pos("log.operation_summary")<pos("log.operation_timing"));
+  }
+ }
+ operationDiagnosticsEnabled=true;
  std::cout<<"Download pipeline and operation coordination: "<<checks<<" checks PASS\n";
 }

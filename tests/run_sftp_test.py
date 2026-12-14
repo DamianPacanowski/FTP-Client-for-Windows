@@ -61,6 +61,7 @@ int SendMessage(int,int,int,int){return proto;}
 Text ToUtf8(const Text& s){return s;}
 Text FromBytes(const Text& s){return s;}
 bool IsSftpSession(){return proto==2;}
+bool OperationDiagnosticsEnabled(){return std::getenv("FTP_TEST_DIAGNOSTICS_OFF")==nullptr;}
 struct CurlJob{Text args,stage;ULONGLONG watchdogMs=3660000ULL;};
 struct DownloadCurlJob{Text options,url,output,tempPath;CurlJob original;};
 struct UploadWork{Text local,remote;};
@@ -68,9 +69,9 @@ Text BuildCurlAuthAndUrl(const Text&,Text* =nullptr,Text* =nullptr);
 bool RunSystemCurl(const Text& args,std::string&,const Text&,bool,ULONGLONG){std::cout<<args;return true;}
 '''
 timing=curl.split('// BEGIN TRANSFER TIMING DIAGNOSTICS',1)[1].split('// END TRANSFER TIMING DIAGNOSTICS',1)[0];timing=timing[timing.index('namespace {'):]
-parts=[pre,timing,sec[sec.index('Text QuoteArg('):sec.index('Text NormalizeMode(')],curl[curl.index('Text BatchSegment('):curl.index('std::vector<int> ParseBatchStatuses(')],curl[curl.index('DownloadCurlJob MakeDownloadCurlJob('):curl.index('namespace {\n// A failed attempt')],curl[curl.index('bool RemoteCommand('):],delete[delete.index('CurlJob RemoteDeleteJob('):],r'''
+parts=[pre,timing,sec[sec.index('Text QuoteArg('):sec.index('// ==========================================\n// WCZYTYWANIE')],curl[curl.index('Text BatchSegment('):curl.index('std::vector<int> ParseBatchStatuses(')],curl[curl.index('DownloadCurlJob MakeDownloadCurlJob('):curl.index('namespace {\n// A failed attempt')],curl[curl.index('// BEGIN REMOTE MUTATION JOB'):curl.index('std::vector<bool> ApplyRemoteModes(')],delete[delete.index('CurlJob RemoteDeleteJob('):],r'''
 std::vector<bool> RunCurlJobs(const std::vector<CurlJob>& jobs){for(size_t i=0;i<jobs.size();++i){if(i)std::cout<<" --next ";std::cout<<BatchSegment(jobs[i],i);}return std::vector<bool>(jobs.size(),true);}
-''',upload.split('\n',1)[1],r'''
+''',curl[curl.index('std::vector<bool> ApplyRemoteModes('):],upload.split('\n',1)[1].split('std::vector<UploadModeResult> SendUploadModes(',1)[0],r'''
 void check(bool v){if(!v)throw std::runtime_error("helper assertion");}
 int main(int argc,char** argv){
  curlVersion=ParseCurlVersionInfo("curl 8.14.1 (test)");curlVersionChecked=true;
@@ -96,6 +97,7 @@ int main(int argc,char** argv){
  else if(action=="names")std::cout<<SftpListingWireArgs("--list-only --request \"NLST -a\" "+BuildCurlAuthAndUrl(path));
  else if(action=="auth")std::cout<<BuildCurlAuthAndUrl(path);
  else if(action=="mutation"){if(argc<9)return 2;return RemoteCommand(argv[8],path)?0:3;}
+ else if(action=="chmodbatch"){std::vector<std::pair<Text,Text>> changes;for(int i=7;i+1<argc;i+=2)changes.emplace_back(argv[i],argv[i+1]);ApplyRemoteModes(changes);}
  else if(action=="delete"){std::cout<<RemoteDeleteJob(path).args;}
  else if(action=="deletebatch"){std::vector<CurlJob> jobs;for(int i=7;i<argc;++i)jobs.push_back(RemoteDeleteJob(argv[i]));RunCurlJobs(jobs);}
  else if(action=="upload"){if(argc<9)return 2;SendUploadBatch({{argv[8],path}},{0});}
@@ -150,7 +152,13 @@ with tempfile.TemporaryDirectory(prefix='ftp-sftp-test-') as td:
         remote='/new folder/.hidden file';second='/new folder/zażółć.txt';third='/new folder/quote\"apostrophe\'.txt'
         run('uploadbatch',remote,src,second,src);run('upload',third,src)
         assert (data/remote[1:]).read_bytes()==src.read_bytes() and (data/second[1:]).read_bytes()==src.read_bytes() and (data/third[1:]).read_bytes()==src.read_bytes()
-        run('mutation',remote,'SITE CHMOD 600 ');assert stat.S_IMODE((data/remote[1:]).stat().st_mode)==0o600
+        p=run('chmodbatch',remote,'600',second,'640',third,'644')
+        assert all(f'FTPCLIENT_STATUS_{i}:0'.encode() in p.stderr for i in range(3)),p.stderr
+        assert [stat.S_IMODE((data/v[1:]).stat().st_mode) for v in (remote,second,third)]==[0o600,0o640,0o644]
+        p=run('chmodbatch',remote,'600','/missing-mode-target','600',second,'604')
+        assert b'FTPCLIENT_STATUS_0:0' in p.stderr and b'FTPCLIENT_STATUS_1:21' in p.stderr and b'FTPCLIENT_STATUS_2:0' in p.stderr,p.stderr
+        assert stat.S_IMODE((data/second[1:]).stat().st_mode)==0o604
+        print('SFTP grouped CHMOD: individual results, failure isolated, modes verified',flush=True)
         # Overwrite existing content; ensure stored data and mode are preserved.
         src.write_bytes(b'changed\0payload');run('upload',remote,src);assert (data/remote[1:]).read_bytes()==src.read_bytes();assert stat.S_IMODE((data/remote[1:]).stat().st_mode)==0o600
         run('mutation','/new folder','SITE CHMOD 750 ');assert stat.S_IMODE((data/'new folder').stat().st_mode)==0o750

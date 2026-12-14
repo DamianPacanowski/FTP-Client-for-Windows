@@ -740,6 +740,29 @@ bool ReadSftpEditSnapshot(const Text& parent, const std::vector<Text>& names,
     return FTP_TRACE_RESULT((true));
 }
 
+bool ReadRemoteEditSnapshot(const Text& parent, const std::vector<Text>& names,
+                          std::map<Text, RemoteModeInfo>& snapshot, std::vector<PanelRow>& panel)
+{
+    FTP_TRACE();
+    snapshot.clear(); panel.clear();
+    RemoteListingCache cache;
+    cache.uploadCompleteFirst = true;
+    PrefetchListingPair(parent, true, &cache);
+    for (const auto& name : names)
+    {
+        if (!IsSafeRemoteName(name)) continue;
+        RemoteModeInfo info;
+        if (LookupRemoteMode(JoinPath(parent, name, _T('/')), info, &cache)) snapshot.emplace(name, info);
+    }
+    const Text args = _T("--request \"LIST -a\" ") + BuildRemoteListingUrl(parent);
+    auto found = cache.replies.find(args);
+    if (!IsSftpSession() && (found == cache.replies.end() || !found->second.ok))
+        found = cache.replies.find(BuildRemoteListingUrl(parent));
+    if (found == cache.replies.end() || !found->second.ok) return FTP_TRACE_RESULT((false));
+    ParseRemotePanelRows(found->second.text, panel);
+    return FTP_TRACE_RESULT((true));
+}
+
 void RecordSftpEditRow(std::vector<PanelRow>& panel, const Text& name, bool directory,
                         bool created, bool acknowledged, const Text& mode)
 {
@@ -947,5 +970,51 @@ bool BuildDownloadPlan(const Text& remoteParent, const Text& localParent,
     if (DownloadCancelled()) return FTP_TRACE_RESULT((false));
     plan = std::move(candidate);
     return FTP_TRACE_RESULT((true));
+}
+
+
+// BEGIN LOCAL MODE IO
+Text ParseUnixMode(const std::string& perms)
+{
+    FTP_TRACE();
+    if (perms.size() < 10 || (perms[0] != '-' && perms[0] != 'd')) return Text();
+    int special = 0;
+    Text mode;
+    for (int i = 0; i < 3; ++i)
+    {
+        char r = perms[1 + i * 3], w = perms[2 + i * 3], x = perms[3 + i * 3];
+        if ((r != 'r' && r != '-') || (w != 'w' && w != '-')) return Text();
+        int digit = (r == 'r' ? 4 : 0) + (w == 'w' ? 2 : 0);
+        if (x == 'x') digit += 1;
+        else if (i < 2 && (x == 's' || x == 'S'))
+        { special |= (i == 0 ? 4 : 2); if (x == 's') digit += 1; }
+        else if (i == 2 && (x == 't' || x == 'T'))
+        { special |= 1; if (x == 't') digit += 1; }
+        else if (x != '-') return Text();
+        mode += static_cast<TCHAR>(_T('0') + digit);
+    }
+    if (special) mode.insert(mode.begin(), static_cast<TCHAR>(_T('0') + special));
+    return mode;
+}
+
+Text LocalModeStream(const Text& path) { FTP_TRACE(); return path + _T(":FTPClient.CHMOD:$DATA"); }
+
+Text ReadLocalMode(const Text& path)
+{
+    FTP_TRACE();
+    DWORD attrs = GetFileAttributes(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return Text();
+    HANDLE stream = CreateFile(LocalModeStream(path).c_str(), GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (stream == INVALID_HANDLE_VALUE) return Text();
+    char bytes[5] = {};
+    DWORD count = 0;
+    BOOL ok = ReadFile(stream, bytes, sizeof(bytes), &count, NULL);
+    CloseHandle(stream);
+    if (!ok || (count != 3 && count != 4)) return Text();
+    Text value;
+    for (DWORD i = 0; i < count; ++i) value += static_cast<TCHAR>(bytes[i]);
+    return NormalizeMode(value);
 }
 

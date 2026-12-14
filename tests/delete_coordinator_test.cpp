@@ -93,5 +93,14 @@ int main(){
         p.downloadPhase=DownloadPhase::Compare;CHECK(!BeginCommandMeasurement("RETR /x",nullptr,RateClock()));
     }
     CHECK(!BeginCommandMeasurement("STOR /a",nullptr,RateClock()));
+    for(bool detailed:{false,true}){
+        operationDiagnosticsEnabled=detailed;reset();CHECK(run());
+        auto count=[&](const Text& key){return std::count_if(logs.begin(),logs.end(),[&](const auto& e){return e.first==key;});};
+        CHECK(count("log.remote_deleted")== (detailed?4:0));CHECK(count("log.delete_confirmed_total")==1);
+        CHECK(lastProgress.saved==4&&lastProgress.rate.committed==300);
+        reset();failDelete=true;CHECK(!run());CHECK(count("log.remote_delete_failed")>=2);
+        reset();failRmd=true;CHECK(!run());CHECK(count("log.remote_delete_failed")>=1);
+    }
+    operationDiagnosticsEnabled=true;
     std::cout<<"Remote delete coordinator and shared STOR/RETR/DELE/RMD clock: "<<checks<<" checks PASS\n";
 }
